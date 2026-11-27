@@ -1,12 +1,23 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!, {
-  apiVersion: "2026-11-18.endive" as Stripe.LatestApiVersion,
-});
+export const dynamic = "force-dynamic";
+
+function getStripe() {
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+
+  if (!secretKey) {
+    throw new Error("STRIPE_SECRET_KEY não configurada no ambiente.");
+  }
+
+  return new Stripe(secretKey, {
+    apiVersion: "2026-11-18.endive" as Stripe.LatestApiVersion,
+  });
+}
 
 export async function POST(req: Request) {
   try {
+    const stripe = getStripe();
     const body = await req.json();
     const {
       empresaId,
