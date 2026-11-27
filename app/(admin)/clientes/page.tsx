@@ -1,12 +1,35 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, getDocs, query, where } from "firebase/firestore";
+import {
+  collection,
+  onSnapshot,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  serverTimestamp,
+  getDocs,
+  query,
+  where,
+} from "firebase/firestore";
 import { db } from "../../../firebaseConfig";
-import { Users, UserPlus, MoreVertical, Mail, Phone, Calendar, Scissors, Search, BellRing } from "lucide-react";
+import { useAuth } from "../context/AuthContext";
+import {
+  Users,
+  UserPlus,
+  MoreVertical,
+  Mail,
+  Phone,
+  Calendar,
+  Scissors,
+  Search,
+  BellRing,
+} from "lucide-react";
 
 interface Cliente {
   id: string;
+  empresaId?: string;
   nome: string;
   whatsapp: string;
   email: string;
@@ -18,15 +41,17 @@ interface Cliente {
 }
 
 export default function ClientesPage() {
+  const { user, empresaId, empresaLoading } = useAuth();
+
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [agendamentosGeral, setAgendamentosGeral] = useState<any[]>([]);
   const [busca, setBusca] = useState("");
-  
+
   // Modais
   const [modalAdicionarAberto, setModalAdicionarAberto] = useState(false);
   const [modalEditarAberto, setModalEditarAberto] = useState(false);
   const [modalHistoricoAberto, setModalHistoricoAberto] = useState(false);
-  
+
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null);
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
 
@@ -34,40 +59,70 @@ export default function ClientesPage() {
   const [novoNome, setNovoNome] = useState("");
   const [novoWhatsapp, setNovoWhatsapp] = useState("");
   const [novoEmail, setNovoEmail] = useState("");
+  const [salvandoCliente, setSalvandoCliente] = useState(false);
 
-  // 1. Buscar clientes do Firestore em tempo real
+  // 1. Buscar clientes e agendamentos da empresa em tempo real
   useEffect(() => {
-    const unsubscribeClientes = onSnapshot(collection(db, "clientes"), (snapshot) => {
-      const lista: Cliente[] = snapshot.docs.map((docItem) => ({
-        id: docItem.id,
-        nome: docItem.data().nome || "",
-        whatsapp: docItem.data().whatsapp || "",
-        email: docItem.data().email || "",
-        historicoServicos: docItem.data().historicoServicos || [],
-      }));
-      setClientes(lista);
-    });
+    if (empresaLoading) return;
 
-    // 2. Buscar agendamentos em tempo real para cruzar histórico dinamicamente
-    const unsubscribeAgendamentos = onSnapshot(collection(db, "agendamentos"), (snapshot) => {
-      const listaAgendamentos = snapshot.docs.map((docItem) => ({
-        id: docItem.id,
-        ...docItem.data(),
-      }));
-      setAgendamentosGeral(listaAgendamentos);
-    });
+    if (!user || !empresaId) {
+      setClientes([]);
+      setAgendamentosGeral([]);
+      return;
+    }
+
+    const qClientes = query(
+      collection(db, "clientes"),
+      where("empresaId", "==", empresaId)
+    );
+
+    const unsubscribeClientes = onSnapshot(
+      qClientes,
+      (snapshot) => {
+        const lista: Cliente[] = snapshot.docs.map((docItem) => ({
+          id: docItem.id,
+          empresaId: docItem.data().empresaId,
+          nome: docItem.data().nome || "",
+          whatsapp: docItem.data().whatsapp || "",
+          email: docItem.data().email || "",
+          historicoServicos: docItem.data().historicoServicos || [],
+        }));
+        setClientes(lista);
+      },
+      (error) => {
+        console.error("Erro ao buscar clientes da empresa:", error);
+      }
+    );
+
+    const qAgendamentos = query(
+      collection(db, "agendamentos"),
+      where("empresaId", "==", empresaId)
+    );
+
+    const unsubscribeAgendamentos = onSnapshot(
+      qAgendamentos,
+      (snapshot) => {
+        const listaAgendamentos = snapshot.docs.map((docItem) => ({
+          id: docItem.id,
+          ...docItem.data(),
+        }));
+        setAgendamentosGeral(listaAgendamentos);
+      },
+      (error) => {
+        console.error("Erro ao buscar agendamentos da empresa:", error);
+      }
+    );
 
     return () => {
       unsubscribeClientes();
       unsubscribeAgendamentos();
     };
-  }, []);
+  }, [user, empresaId, empresaLoading]);
 
   // Função auxiliar para juntar o histórico cadastrado com os agendamentos reais do Firestore baseados no WhatsApp
   function obterHistoricoUnificado(cliente: Cliente) {
     const historicoMap = new Map();
 
-    // Adiciona o histórico fixo do documento do cliente
     if (cliente.historicoServicos) {
       cliente.historicoServicos.forEach((item) => {
         const chave = `${item.servico}-${item.data}`;
@@ -75,9 +130,12 @@ export default function ClientesPage() {
       });
     }
 
-    // Cruza com os agendamentos reais da coleção "agendamentos" usando o WhatsApp
     agendamentosGeral.forEach((ag) => {
-      if (ag.whatsapp && cliente.whatsapp && ag.whatsapp.replace(/\D/g, "") === cliente.whatsapp.replace(/\D/g, "")) {
+      if (
+        ag.whatsapp &&
+        cliente.whatsapp &&
+        ag.whatsapp.replace(/\D/g, "") === cliente.whatsapp.replace(/\D/g, "")
+      ) {
         if (ag.data && ag.servico) {
           const dataObj = ag.data.toDate ? ag.data.toDate() : new Date(ag.data);
           const dia = String(dataObj.getDate()).padStart(2, "0");
@@ -98,12 +156,22 @@ export default function ClientesPage() {
     return Array.from(historicoMap.values());
   }
 
-  // Salvar novo cliente e já puxar agendamentos existentes se houver
+  // Salvar novo cliente e já puxar agendamentos existentes da mesma empresa se houver
   async function handleSalvarNovoCliente(e: React.FormEvent) {
     e.preventDefault();
+
+    if (!empresaId) {
+      alert("Nenhuma empresa vinculada a este usuário para cadastrar o cliente.");
+      return;
+    }
+
+    setSalvandoCliente(true);
     try {
-      // Busca agendamentos antigos com esse mesmo WhatsApp para já preencher o histórico inicial
-      const q = query(collection(db, "agendamentos"), where("whatsapp", "==", novoWhatsapp));
+      const q = query(
+        collection(db, "agendamentos"),
+        where("empresaId", "==", empresaId),
+        where("whatsapp", "==", novoWhatsapp)
+      );
       const snapAgendamentos = await getDocs(q);
       const historicoInicial: any[] = [];
 
@@ -123,6 +191,7 @@ export default function ClientesPage() {
       });
 
       await addDoc(collection(db, "clientes"), {
+        empresaId,
         nome: novoNome,
         whatsapp: novoWhatsapp,
         email: novoEmail,
@@ -138,6 +207,8 @@ export default function ClientesPage() {
     } catch (error) {
       console.error("Erro ao salvar cliente:", error);
       alert("Erro ao cadastrar cliente.");
+    } finally {
+      setSalvandoCliente(false);
     }
   }
 
@@ -178,8 +249,13 @@ export default function ClientesPage() {
   function abrirWhatsApp(telefone: string, mensagemPersonalizada?: string) {
     if (telefone) {
       const numeroFormatado = telefone.replace(/\D/g, "");
-      const texto = mensagemPersonalizada ? encodeURIComponent(mensagemPersonalizada) : "";
-      window.open(`https://wa.me/55${numeroFormatado}${texto ? `?text=${texto}` : ""}`, "_blank");
+      const texto = mensagemPersonalizada
+        ? encodeURIComponent(mensagemPersonalizada)
+        : "";
+      window.open(
+        `https://wa.me/55${numeroFormatado}${texto ? `?text=${texto}` : ""}`,
+        "_blank"
+      );
     }
   }
 
@@ -201,9 +277,10 @@ export default function ClientesPage() {
     return Math.floor(diferencaEmTempo / (1000 * 3600 * 24));
   }
 
-  const clientesFiltrados = clientes.filter((c) =>
-    c.nome.toLowerCase().includes(busca.toLowerCase()) ||
-    c.whatsapp.includes(busca)
+  const clientesFiltrados = clientes.filter(
+    (c) =>
+      c.nome.toLowerCase().includes(busca.toLowerCase()) ||
+      c.whatsapp.includes(busca)
   );
 
   const clientesParaLembrete = clientes.filter((c) => {
@@ -220,7 +297,9 @@ export default function ClientesPage() {
           <h1 className="text-2xl font-bold text-white flex items-center gap-2">
             <Users className="text-gold-500" size={28} /> Gestão de Clientes
           </h1>
-          <p className="text-slate-400 text-sm">Controle de clientes, histórico de serviços e lembretes de retorno.</p>
+          <p className="text-slate-400 text-sm">
+            Controle de clientes, histórico de serviços e lembretes de retorno.
+          </p>
         </div>
 
         <div className="flex items-center gap-4 w-full md:w-auto justify-between md:justify-end">
@@ -236,12 +315,19 @@ export default function ClientesPage() {
 
           <button
             onClick={() => setModalAdicionarAberto(true)}
-            className="bg-gold-500 hover:bg-gold-600 text-navy-900 px-4 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg"
+            disabled={empresaLoading || !empresaId}
+            className="bg-gold-500 hover:bg-gold-600 disabled:opacity-50 text-navy-900 px-4 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg"
           >
             <UserPlus size={20} /> Novo Cliente
           </button>
         </div>
       </div>
+
+      {!empresaLoading && !empresaId && (
+        <div className="bg-amber-950/40 border border-amber-700/50 text-amber-300 p-4 rounded-xl text-sm">
+          Nenhuma empresa vinculada a este usuário ainda.
+        </div>
+      )}
 
       {/* Alerta de Clientes no Tempo de Retorno */}
       {clientesParaLembrete.length > 0 && (
@@ -251,8 +337,16 @@ export default function ClientesPage() {
               <BellRing size={24} />
             </div>
             <div>
-              <h3 className="text-white font-bold text-sm">Lembretes de Retorno Disponíveis</h3>
-              <p className="text-xs text-slate-300">Existem <span className="text-gold-400 font-bold">{clientesParaLembrete.length} cliente(s)</span> há mais de 15 dias sem cortar o cabelo.</p>
+              <h3 className="text-white font-bold text-sm">
+                Lembretes de Retorno Disponíveis
+              </h3>
+              <p className="text-xs text-slate-300">
+                Existem{" "}
+                <span className="text-gold-400 font-bold">
+                  {clientesParaLembrete.length} cliente(s)
+                </span>{" "}
+                há mais de 15 dias sem cortar o cabelo.
+              </p>
             </div>
           </div>
 
@@ -271,7 +365,9 @@ export default function ClientesPage() {
                   }
                   className="px-3 py-1.5 bg-navy-800 hover:bg-navy-700 border border-gold-500/30 rounded-lg text-xs text-gold-400 font-medium flex items-center gap-1.5 transition"
                 >
-                  <span>{c.nome.split(" ")[0]} ({dias}d)</span>
+                  <span>
+                    {c.nome.split(" ")[0]} ({dias}d)
+                  </span>
                   <Phone size={12} />
                 </button>
               );
@@ -301,7 +397,9 @@ export default function ClientesPage() {
                 <th className="p-4 font-semibold">Cliente</th>
                 <th className="p-4 font-semibold">WhatsApp</th>
                 <th className="p-4 font-semibold">E-mail</th>
-                <th className="p-4 font-semibold text-center">Último Atendimento</th>
+                <th className="p-4 font-semibold text-center">
+                  Último Atendimento
+                </th>
                 <th className="p-4 font-semibold text-center">Ações Rápidas</th>
                 <th className="p-4 font-semibold text-right">Opções</th>
               </tr>
@@ -309,26 +407,40 @@ export default function ClientesPage() {
             <tbody className="divide-y divide-navy-800 text-sm">
               {clientesFiltrados.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-8 text-center text-slate-500 italic">
+                  <td
+                    colSpan={6}
+                    className="p-8 text-center text-slate-500 italic"
+                  >
                     Nenhum cliente encontrado.
                   </td>
                 </tr>
               ) : (
                 clientesFiltrados.map((cliente) => {
                   const historicoUnificado = obterHistoricoUnificado(cliente);
-                  const ultimoServico = historicoUnificado[historicoUnificado.length - 1];
+                  const ultimoServico =
+                    historicoUnificado[historicoUnificado.length - 1];
                   const diasInativo = calcularDiasInativo(historicoUnificado);
 
                   return (
-                    <tr key={cliente.id} className="hover:bg-navy-800/40 transition">
+                    <tr
+                      key={cliente.id}
+                      className="hover:bg-navy-800/40 transition"
+                    >
                       <td className="p-4 flex items-center gap-3">
                         <div className="w-9 h-9 bg-navy-800 rounded-full flex items-center justify-center text-gold-500 font-bold border border-navy-700 text-xs">
                           {cliente.nome
-                            ? cliente.nome.split(" ").map((n) => n[0]).join("").substring(0, 2).toUpperCase()
+                            ? cliente.nome
+                                .split(" ")
+                                .map((n) => n[0])
+                                .join("")
+                                .substring(0, 2)
+                                .toUpperCase()
                             : "CL"}
                         </div>
                         <div>
-                          <span className="font-semibold text-white block">{cliente.nome}</span>
+                          <span className="font-semibold text-white block">
+                            {cliente.nome}
+                          </span>
                           {diasInativo >= 15 && (
                             <span className="text-[10px] bg-gold-500/10 text-gold-400 px-1.5 py-0.5 rounded border border-gold-500/20">
                               {diasInativo} dias sem vir
@@ -338,21 +450,35 @@ export default function ClientesPage() {
                       </td>
 
                       <td className="p-4 text-slate-300">
-                        {cliente.whatsapp || <span className="text-slate-600 italic">Não informado</span>}
+                        {cliente.whatsapp || (
+                          <span className="text-slate-600 italic">
+                            Não informado
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-4 text-slate-300">
-                        {cliente.email || <span className="text-slate-600 italic">Não informado</span>}
+                        {cliente.email || (
+                          <span className="text-slate-600 italic">
+                            Não informado
+                          </span>
+                        )}
                       </td>
 
                       <td className="p-4 text-center text-slate-300">
                         {ultimoServico ? (
                           <div className="text-xs">
-                            <span className="font-medium text-white">{ultimoServico.servico}</span>
-                            <span className="block text-slate-400">{ultimoServico.data}</span>
+                            <span className="font-medium text-white">
+                              {ultimoServico.servico}
+                            </span>
+                            <span className="block text-slate-400">
+                              {ultimoServico.data}
+                            </span>
                           </div>
                         ) : (
-                          <span className="text-xs text-slate-500 italic">Nenhum</span>
+                          <span className="text-xs text-slate-500 italic">
+                            Nenhum
+                          </span>
                         )}
                       </td>
 
@@ -384,7 +510,11 @@ export default function ClientesPage() {
 
                       <td className="p-4 text-right relative">
                         <button
-                          onClick={() => setMenuAberto(menuAberto === cliente.id ? null : cliente.id)}
+                          onClick={() =>
+                            setMenuAberto(
+                              menuAberto === cliente.id ? null : cliente.id
+                            )
+                          }
                           className="p-2 text-slate-400 hover:text-white rounded-lg transition"
                         >
                           <MoreVertical size={18} />
@@ -400,7 +530,8 @@ export default function ClientesPage() {
                               }}
                               className="w-full px-4 py-2.5 text-xs text-white hover:bg-navy-700 flex items-center gap-2 transition"
                             >
-                              <Scissors size={14} className="text-gold-500" /> Ver Serviços Contratados
+                              <Scissors size={14} className="text-gold-500" />{" "}
+                              Ver Serviços Contratados
                             </button>
                             <button
                               onClick={() => {
@@ -444,26 +575,43 @@ export default function ClientesPage() {
               ✕
             </button>
             <h2 className="text-lg font-bold text-white mb-1 flex items-center gap-2">
-              <Scissors className="text-gold-500" size={20} /> Histórico de Serviços
+              <Scissors className="text-gold-500" size={20} /> Histórico de
+              Serviços
             </h2>
-            <p className="text-xs text-slate-400 mb-4">Cliente: <span className="text-white font-semibold">{clienteSelecionado.nome}</span></p>
+            <p className="text-xs text-slate-400 mb-4">
+              Cliente:{" "}
+              <span className="text-white font-semibold">
+                {clienteSelecionado.nome}
+              </span>
+            </p>
 
             <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
               {(() => {
-                const historicoUnificado = obterHistoricoUnificado(clienteSelecionado);
+                const historicoUnificado =
+                  obterHistoricoUnificado(clienteSelecionado);
                 return historicoUnificado.length === 0 ? (
-                  <p className="text-xs text-slate-500 italic text-center py-6">Nenhum serviço registrado no histórico deste cliente.</p>
+                  <p className="text-xs text-slate-500 italic text-center py-6">
+                    Nenhum serviço registrado no histórico deste cliente.
+                  </p>
                 ) : (
                   historicoUnificado.map((item, index) => (
-                    <div key={index} className="bg-navy-800/60 p-3 rounded-lg border border-navy-700 text-xs flex justify-between items-center">
+                    <div
+                      key={index}
+                      className="bg-navy-800/60 p-3 rounded-lg border border-navy-700 text-xs flex justify-between items-center"
+                    >
                       <div>
-                        <p className="text-white font-medium text-sm">{item.servico}</p>
+                        <p className="text-white font-medium text-sm">
+                          {item.servico}
+                        </p>
                         <p className="text-slate-400 flex items-center gap-1 mt-0.5">
                           <Calendar size={12} /> {item.data}
                         </p>
                       </div>
                       <span className="text-gold-400 font-bold">
-                        {Number(item.valor || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                        {Number(item.valor || 0).toLocaleString("pt-BR", {
+                          style: "currency",
+                          currency: "BRL",
+                        })}
                       </span>
                     </div>
                   ))
@@ -491,8 +639,10 @@ export default function ClientesPage() {
             >
               ✕
             </button>
-            <h2 className="text-xl font-bold text-white mb-4">Adicionar Novo Cliente</h2>
-            
+            <h2 className="text-xl font-bold text-white mb-4">
+              Adicionar Novo Cliente
+            </h2>
+
             <form onSubmit={handleSalvarNovoCliente} className="space-y-4">
               <div>
                 <label className="text-xs text-slate-400">Nome Completo</label>
@@ -506,7 +656,9 @@ export default function ClientesPage() {
                 />
               </div>
               <div>
-                <label className="text-xs text-slate-400">WhatsApp (com DDD)</label>
+                <label className="text-xs text-slate-400">
+                  WhatsApp (com DDD)
+                </label>
                 <input
                   type="text"
                   required
@@ -529,9 +681,10 @@ export default function ClientesPage() {
               </div>
               <button
                 type="submit"
-                className="w-full py-3 bg-gold-500 hover:bg-gold-600 text-navy-900 font-bold rounded-xl transition mt-2"
+                disabled={salvandoCliente || !empresaId}
+                className="w-full py-3 bg-gold-500 hover:bg-gold-600 disabled:opacity-50 text-navy-900 font-bold rounded-xl transition mt-2"
               >
-                Cadastrar Cliente
+                {salvandoCliente ? "Cadastrando..." : "Cadastrar Cliente"}
               </button>
             </form>
           </div>
@@ -548,8 +701,10 @@ export default function ClientesPage() {
             >
               ✕
             </button>
-            <h2 className="text-xl font-bold text-white mb-4">Editar Cadastro do Cliente</h2>
-            
+            <h2 className="text-xl font-bold text-white mb-4">
+              Editar Cadastro do Cliente
+            </h2>
+
             <form onSubmit={handleSalvarEdicao} className="space-y-4">
               <div>
                 <label className="text-xs text-slate-400">Nome Completo</label>
@@ -557,17 +712,29 @@ export default function ClientesPage() {
                   type="text"
                   required
                   value={clienteSelecionado.nome}
-                  onChange={(e) => setClienteSelecionado({ ...clienteSelecionado, nome: e.target.value })}
+                  onChange={(e) =>
+                    setClienteSelecionado({
+                      ...clienteSelecionado,
+                      nome: e.target.value,
+                    })
+                  }
                   className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
                 />
               </div>
               <div>
-                <label className="text-xs text-slate-400">WhatsApp (com DDD)</label>
+                <label className="text-xs text-slate-400">
+                  WhatsApp (com DDD)
+                </label>
                 <input
                   type="text"
                   required
                   value={clienteSelecionado.whatsapp}
-                  onChange={(e) => setClienteSelecionado({ ...clienteSelecionado, whatsapp: e.target.value })}
+                  onChange={(e) =>
+                    setClienteSelecionado({
+                      ...clienteSelecionado,
+                      whatsapp: e.target.value,
+                    })
+                  }
                   className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
                 />
               </div>
@@ -577,8 +744,13 @@ export default function ClientesPage() {
                   type="email"
                   required
                   value={clienteSelecionado.email}
-                  onChange={(e) => setClienteSelecionado({ ...clienteSelecionado, email: e.target.value })}
-                  className="w-full mt-1 p-3등록 bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
+                  onChange={(e) =>
+                    setClienteSelecionado({
+                      ...clienteSelecionado,
+                      email: e.target.value,
+                    })
+                  }
+                  className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
                 />
               </div>
               <button

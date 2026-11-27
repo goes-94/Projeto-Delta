@@ -14,11 +14,13 @@ export default function AdminLayout({
   const router = useRouter();
   const pathname = usePathname();
 
-  // Se a rota começar com /portal ou for /login, este layout NÃO deve interferir em nada!
-  const isPublicRoute = pathname.startsWith("/portal") || pathname === "/login";
+  // Rotas públicas que não devem passar pela guarda de autenticação do admin
+  const isPublicRoute =
+    pathname.startsWith("/portal") ||
+    pathname === "/login" ||
+    pathname.startsWith("/assinatura");
 
   useEffect(() => {
-    // Se for rota pública, não faz nada
     if (isPublicRoute) return;
 
     if (!loading && !user) {
@@ -26,7 +28,6 @@ export default function AdminLayout({
     }
   }, [user, loading, isPublicRoute, router]);
 
-  // Se for rota pública, renderiza o conteúdo direto sem travas de admin
   if (isPublicRoute) {
     return <>{children}</>;
   }

@@ -1,18 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { collection, query, where, Timestamp, onSnapshot, getDocs } from "firebase/firestore";
+import {
+  collection,
+  query,
+  where,
+  Timestamp,
+  onSnapshot,
+  getDocs,
+} from "firebase/firestore";
 import { db } from "../../firebaseConfig";
+import { useAuth } from "./context/AuthContext"; // Ajuste o caminho se necessário
 import "../globals.css";
-
-
-
 
 interface Agendamento {
   id: string;
+  empresaId?: string;
   cliente: string;
   servico: string;
-  data: Timestamp | string;
+  data: Timestamp | string | Date | number | null;
   horario: string | Timestamp;
   valor: number;
   status: string;
@@ -26,311 +32,233 @@ interface DashboardData {
   listaAgendamentos: Agendamento[];
 }
 
+function converterParaDate(valorData: unknown): Date | null {
+  if (!valorData) return null;
+
+  if (
+    typeof valorData === "object" &&
+    "toDate" in valorData &&
+    typeof (valorData as { toDate?: unknown }).toDate === "function"
+  ) {
+    const d = (valorData as { toDate: () => Date }).toDate();
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  if (valorData instanceof Date) {
+    return isNaN(valorData.getTime()) ? null : valorData;
+  }
+
+  if (typeof valorData === "string") {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(valorData)) {
+      const [ano, mes, dia] = valorData.split("-").map(Number);
+      const d = new Date(ano, mes - 1, dia);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const d = new Date(valorData);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  if (typeof valorData === "number") {
+    const d = new Date(valorData);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  return null;
+}
+
 export default function DashboardPage() {
+  const { user, empresaId, empresaLoading } = useAuth();
+
   const [dados, setDados] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  function formatarData(data: Timestamp | string) {
-    if (!data) return "";
-    if (typeof data === "string") return data;
-    return data.toDate().toLocaleDateString("pt-BR");
+  function formatarData(data: Agendamento["data"]) {
+    const dataConvertida = converterParaDate(data);
+    if (!dataConvertida) return typeof data === "string" ? data : "";
+    return dataConvertida.toLocaleDateString("pt-BR");
   }
 
   function formatarValor(valor: number) {
-    return valor.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+    return valor.toLocaleString("pt-BR", {
+      style: "currency",
+      currency: "BRL",
+    });
   }
 
-useEffect(() => {
-  setLoading(true);
-  setError(null);
+  useEffect(() => {
+    if (empresaLoading) return;
 
-  const agendamentosRef =
-    collection(db, "agendamentos");
+    if (!user || !empresaId) {
+      setDados(null);
+      setLoading(false);
+      setError(null);
+      return;
+    }
 
-  const unsubscribe = onSnapshot(
-    agendamentosRef,
+    setLoading(true);
+    setError(null);
 
-    async (snapshot) => {
-      try {
-        console.log(
-          "===== DASHBOARD ====="
-        );
+    const qAgendamentos = query(
+      collection(db, "agendamentos"),
+      where("empresaId", "==", empresaId)
+    );
 
-        console.log(
-          "TOTAL DOCUMENTOS:",
-          snapshot.size
-        );
+    const unsubscribe = onSnapshot(
+      qAgendamentos,
+      async (snapshot) => {
+        try {
+          const listaAgendamentos: Agendamento[] = snapshot.docs.map(
+            (docItem) => {
+              const data = docItem.data();
 
-        const listaAgendamentos: Agendamento[] =
-          snapshot.docs.map((doc) => {
-            const data = doc.data();
+              let valor = 0;
 
-            let valor = 0;
+              if (typeof data.valor === "number") {
+                valor = data.valor;
+              } else if (typeof data.valor === "string") {
+                valor =
+                  parseFloat(
+                    data.valor
+                      .replace("R$", "")
+                      .replace(/\./g, "")
+                      .replace(",", ".")
+                      .trim()
+                  ) || 0;
+              }
 
-            if (
-              typeof data.valor ===
-              "number"
-            ) {
-              valor = data.valor;
-            } else if (
-              typeof data.valor ===
-              "string"
-            ) {
-              valor =
-                parseFloat(
-                  data.valor
-                    .replace("R$", "")
-                    .replace(/\./g, "")
-                    .replace(",", ".")
-                    .trim()
-                ) || 0;
+              return {
+                id: docItem.id,
+                empresaId: data.empresaId,
+                cliente: data.cliente ?? "",
+                servico: data.servico ?? "",
+                data: data.data ?? null,
+                horario: data.horario ?? "",
+                valor,
+                status: data.status ?? "pendente",
+              };
+            }
+          );
+
+          const hoje = new Date();
+          const hojeBR = hoje.toLocaleDateString("pt-BR");
+
+          const agendamentosHojeLista = listaAgendamentos.filter((item) => {
+            if (!item.data || item.status === "cancelado") {
+              return false;
             }
 
-            console.log(
-              "Documento:",
-              doc.id,
-              data
-            );
+            const dataAgendamento = converterParaDate(item.data);
+            if (!dataAgendamento) return false;
 
-            return {
-              id: doc.id,
-              cliente:
-                data.cliente ?? "",
-              servico:
-                data.servico ?? "",
-              data:
-                data.data ?? "",
-              horario:
-                data.horario ?? "",
-              valor,
-              status:
-                data.status ??
-                "pendente",
-            };
+            return dataAgendamento.toLocaleDateString("pt-BR") === hojeBR;
           });
 
-        const hoje = new Date();
+          const agendamentosHoje = agendamentosHojeLista.length;
 
-const hojeBR =
-  hoje.toLocaleDateString("pt-BR");
+          const faturamentoDiario = agendamentosHojeLista
+            .filter((item) => item.status === "concluido")
+            .reduce((acc, item) => acc + item.valor, 0);
 
-const agendamentosHojeLista =
-  listaAgendamentos.filter(
-    (item) => {
-      if (
-        !item.data ||
-        item.status ===
-          "cancelado"
-      ) {
-        return false;
-      }
+          let taxaOcupacao = 0;
+          let feedbackMedio = 0;
 
-      const dataAgendamento =
-        typeof item.data ===
-        "string"
-          ? item.data
-          : item.data
-              .toDate()
-              .toLocaleDateString(
-                "pt-BR"
-              );
-
-      return (
-        dataAgendamento ===
-        hojeBR
-      );
-    }
-  );
-
-        const agendamentosHoje =
-          agendamentosHojeLista.length;
-
-        const faturamentoDiario =
-          agendamentosHojeLista
-            .filter(
-              (item) =>
-                item.status ===
-                "concluido"
-            )
-            .reduce(
-              (acc, item) =>
-                acc + item.valor,
-              0
+          /* MEMBROS DA EMPRESA */
+          try {
+            const qMembros = query(
+              collection(db, "membros"),
+              where("empresaId", "==", empresaId)
             );
+            const membrosSnapshot = await getDocs(qMembros);
 
-        let taxaOcupacao = 0;
-        let feedbackMedio = 0;
+            const totalMembros = membrosSnapshot.size;
+            const vagasPorMembro = 8;
+            const capacidadeDoDia = totalMembros * vagasPorMembro;
 
-        /* SLOTS */
-
-        /* MEMBROS */
-
-        try {
-          const membrosSnapshot =
-            await getDocs(
-              collection(
-                db,
-                "membros"
-              )
-            );
-
-          const totalMembros =
-            membrosSnapshot.size;
-
-          const vagasPorMembro = 8;
-
-          const capacidadeDoDia =
-            totalMembros *
-            vagasPorMembro;
-
-          const ocupadosHoje =
-            agendamentosHojeLista.filter(
-              (agendamento) =>
-                agendamento.status !==
-                "cancelado"
+            const ocupadosHoje = agendamentosHojeLista.filter(
+              (agendamento) => agendamento.status !== "cancelado"
             ).length;
 
-          taxaOcupacao =
-            capacidadeDoDia > 0
-              ? Math.round(
-                  (
-                    ocupadosHoje /
-                    capacidadeDoDia
-                  ) * 100
-                )
-              : 0;
+            taxaOcupacao =
+              capacidadeDoDia > 0
+                ? Math.round((ocupadosHoje / capacidadeDoDia) * 100)
+                : 0;
+          } catch (err) {
+            console.error("Erro ao consultar membros da empresa:", err);
+          }
 
-          console.log(
-            "MEMBROS:",
-            totalMembros
-          );
-
-          console.log(
-            "CAPACIDADE DO DIA:",
-            capacidadeDoDia
-          );
-
-          console.log(
-            "AGENDAMENTOS HOJE:",
-            ocupadosHoje
-          );
-
-          console.log(
-            "TAXA DE OCUPAÇÃO:",
-            taxaOcupacao + "%"
-          );
-
-        } catch (error) {
-          console.error(
-            "Erro ao consultar membros:",
-            error
-          );
-        }
-
-        /* AVALIAÇÕES */
-
-        try {
-          const avaliacoesSnapshot =
-            await getDocs(
-              collection(
-                db,
-                "avaliacoes"
-              )
+          /* AVALIAÇÕES DA EMPRESA */
+          try {
+            const qAvaliacoes = query(
+              collection(db, "avaliacoes"),
+              where("empresaId", "==", empresaId)
             );
+            const avaliacoesSnapshot = await getDocs(qAvaliacoes);
 
-          let somaNotas = 0;
-          let totalNotas = 0;
+            let somaNotas = 0;
+            let totalNotas = 0;
 
-          avaliacoesSnapshot.forEach(
-            (doc) => {
-              const avaliacao =
-                doc.data();
-
-              if (
-                typeof avaliacao.nota ===
-                "number"
-              ) {
-                somaNotas +=
-                  avaliacao.nota;
-
+            avaliacoesSnapshot.forEach((docItem) => {
+              const avaliacao = docItem.data();
+              if (typeof avaliacao.nota === "number") {
+                somaNotas += avaliacao.nota;
                 totalNotas++;
               }
-            }
-          );
+            });
 
-          feedbackMedio =
-            totalNotas > 0
-              ? Number(
-                  (
-                    somaNotas /
-                    totalNotas
-                  ).toFixed(1)
-                )
-              : 0;
+            feedbackMedio =
+              totalNotas > 0
+                ? Number((somaNotas / totalNotas).toFixed(1))
+                : 0;
+          } catch (err) {
+            console.error("Erro ao consultar avaliações da empresa:", err);
+          }
 
-          console.log(
-            "TOTAL NOTAS:",
-            totalNotas
-          );
+          setDados({
+            agendamentosHoje,
+            faturamentoDiario,
+            taxaOcupacao,
+            feedbackMedio,
+            listaAgendamentos,
+          });
 
-          console.log(
-            "MÉDIA:",
-            feedbackMedio
-          );
-        } catch (error) {
-          console.error(
-            "Erro Avaliações:",
-            error
-          );
+          setLoading(false);
+          setError(null);
+        } catch (err) {
+          console.error("Erro Dashboard:", err);
+          setError("Erro ao processar dados.");
+          setLoading(false);
         }
-
-        setDados({
-          agendamentosHoje,
-          faturamentoDiario,
-          taxaOcupacao,
-          feedbackMedio,
-          listaAgendamentos,
-        });
-
-        setLoading(false);
-        setError(null);
-      } catch (error) {
-        console.error(
-          "Erro Dashboard:",
-          error
-        );
-
-        setError(
-          "Erro ao processar dados."
-        );
-
+      },
+      (err) => {
+        console.error("Erro Firestore:", err);
+        setError("Erro na conexão com Firestore.");
         setLoading(false);
       }
-    },
+    );
 
-    (error) => {
-      console.error(
-        "Erro Firestore:",
-        error
-      );
+    return () => unsubscribe();
+  }, [user, empresaId, empresaLoading]);
 
-      setError(
-        "Erro na conexão com Firestore."
-      );
+  if (empresaLoading || loading) {
+    return <div className="p-8 text-white">Carregando dados...</div>;
+  }
 
-      setLoading(false);
-    }
-  );
+  if (error) {
+    return <div className="p-8 text-red-500">{error}</div>;
+  }
 
-  return () => unsubscribe();
+  if (!empresaId) {
+    return (
+      <div className="p-8 text-amber-300">
+        Nenhuma empresa vinculada a este usuário ainda.
+      </div>
+    );
+  }
 
-}, []);
-
-
-  if (loading) return <div className="p-8 text-white">Carregando dados...</div>;
-  if (error) return <div className="p-8 text-red-500">{error}</div>;
-  if (!dados) return <div className="p-8 text-white">Nenhum dado disponível.</div>;
+  if (!dados) {
+    return <div className="p-8 text-white">Nenhum dado disponível.</div>;
+  }
 
   return (
     <div className="p-8 space-y-8 text-white">
@@ -344,7 +272,12 @@ const agendamentosHojeLista =
 
         <div className="bg-navy-900 p-6 rounded-xl border border-navy-800 hover:border-gold-500 transition">
           <h3 className="text-slate-400 text-sm">Faturamento Diário</h3>
-          <p className="text-2xl font-bold">{dados.faturamentoDiario.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}</p>
+          <p className="text-2xl font-bold">
+            {dados.faturamentoDiario.toLocaleString("pt-BR", {
+              style: "currency",
+              currency: "BRL",
+            })}
+          </p>
         </div>
 
         <div className="bg-navy-900 p-6 rounded-xl border border-navy-800 hover:border-gold-500 transition">

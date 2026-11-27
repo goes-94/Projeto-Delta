@@ -3,111 +3,139 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Plus, Search, Filter } from "lucide-react";
-import { collection, query, where, getDocs, Timestamp } from "firebase/firestore";
+import {
+  collection,
+  query,
+  where,
+  getDocs,
+  Timestamp,
+  doc,
+  updateDoc,
+} from "firebase/firestore";
 import { db } from "../../../firebaseConfig";
-import { doc, updateDoc } from "firebase/firestore";
+import { useAuth } from "../context/AuthContext";
 
-async function alterarStatus(
-  id: string,
-  novoStatus: string
-) {
+async function alterarStatus(id: string, novoStatus: string) {
   try {
-    await updateDoc(
-      doc(db, "agendamentos", id),
-      {
-        status: novoStatus,
-      }
-    );
+    await updateDoc(doc(db, "agendamentos", id), {
+      status: novoStatus,
+    });
 
-    console.log(
-      `Status atualizado para ${novoStatus}`
-    );
-
+    console.log(`Status atualizado para ${novoStatus}`);
     return true;
   } catch (error) {
-    console.error(
-      "Erro ao atualizar status:",
-      error
-    );
-
+    console.error("Erro ao atualizar status:", error);
     return false;
   }
 }
 
 interface Agendamento {
   id: string;
+  empresaId?: string;
   cliente: string;
   servico: string;
   data: Timestamp | string;
   horario: string;
-  valor: number;  // Corrigido para number
+  valor: number;
   status: string;
 }
 
 function formatarValor(valor: number) {
-  return valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  return valor.toLocaleString("pt-BR", {
+    style: "currency",
+    currency: "BRL",
+  });
 }
 
 function formatarData(data: Timestamp | string) {
   if (!data) return "";
 
   if (typeof data === "string") {
-    // Se vier no formato puro "YYYY-MM-DD" (ex: "2026-11-17")
     if (/^\d{4}-\d{2}-\d{2}$/.test(data)) {
       const [ano, mes, dia] = data.split("-").map(Number);
       const d = new Date(ano, mes - 1, dia);
       return d.toLocaleDateString("pt-BR");
     }
 
-    // Caso venha com hora/ISO (ex: "2026-11-17T14:30:00")
     const d = new Date(data);
     return isNaN(d.getTime()) ? "" : d.toLocaleDateString("pt-BR");
   }
 
-  // Caso seja um Timestamp do Firestore
   return data.toDate().toLocaleDateString("pt-BR");
 }
 
 export default function AgendamentosPage() {
+  const { user, empresaId, empresaLoading } = useAuth();
   const [agendamentos, setAgendamentos] = useState<Agendamento[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState("");
 
   useEffect(() => {
+    let ativo = true;
+
     async function buscarAgendamentos() {
-      setLoading(true);
+      if (empresaLoading) return;
+
+      if (!user || !empresaId) {
+        if (ativo) {
+          setAgendamentos([]);
+          setLoading(false);
+        }
+        return;
+      }
+
+      if (ativo) setLoading(true);
+
       try {
         const agendamentosRef = collection(db, "agendamentos");
-        const q = searchTerm.trim()
-          ? query(
-              agendamentosRef,
-              where("cliente", ">=", searchTerm),
-              where("cliente", "<=", searchTerm + "\uf8ff")
-            )
-          : query(agendamentosRef);
+        const q = query(
+          agendamentosRef,
+          where("empresaId", "==", empresaId)
+        );
 
         const snapshot = await getDocs(q);
-        const lista: Agendamento[] = snapshot.docs.map((doc) => {
-          const data = doc.data();
-          return {
-            id: doc.id,
-            cliente: data.cliente || "",
-            servico: data.servico || "",
-            data: data.data || "",
-            horario: data.horario || "",
-            valor: typeof data.valor === "number" ? data.valor : 0,
-            status: data.status || "pendente",
-          };
-        });
-        setAgendamentos(lista);
+        const termo = searchTerm.trim().toLowerCase();
+
+        const lista: Agendamento[] = snapshot.docs
+          .map((docItem) => {
+            const data = docItem.data();
+            return {
+              id: docItem.id,
+              empresaId: data.empresaId,
+              cliente: data.cliente || "",
+              servico: data.servico || "",
+              data: data.data || "",
+              horario: data.horario || "",
+              valor: typeof data.valor === "number" ? data.valor : 0,
+              status: data.status || "pendente",
+            };
+          })
+          .filter((item) => {
+            if (!termo) return true;
+            return (
+              item.cliente.toLowerCase().includes(termo) ||
+              item.servico.toLowerCase().includes(termo)
+            );
+          });
+
+        if (ativo) {
+          setAgendamentos(lista);
+        }
       } catch (error) {
         console.error("Erro ao buscar agendamentos:", error);
       } finally {
-        setLoading(false);
+        if (ativo) {
+          setLoading(false);
+        }
       }
     }
+
     buscarAgendamentos();
-  }, [searchTerm]);
+
+    return () => {
+      ativo = false;
+    };
+  }, [user, empresaId, empresaLoading, searchTerm]);
 
   return (
     <div className="space-y-6">
@@ -132,7 +160,9 @@ export default function AgendamentosPage() {
             placeholder="Buscar por cliente ou serviço..."
             className="w-full bg-navy-800 border border-navy-700 rounded-lg py-2 pl-10 pr-4 text-white placeholder-slate-500 focus:outline-none focus:border-gold-500"
             value={searchTerm}
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchTerm(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+              setSearchTerm(e.target.value)
+            }
           />
         </div>
         <button className="flex items-center gap-2 px-4 py-2 bg-navy-800 border border-navy-700 rounded-lg text-slate-300 hover:text-white">
@@ -142,10 +172,18 @@ export default function AgendamentosPage() {
       </div>
 
       <div className="bg-navy-900 border border-navy-800 rounded-xl p-8">
-        {loading ? (
-          <p className="text-slate-400 text-center">Carregando agendamentos...</p>
+        {empresaLoading || loading ? (
+          <p className="text-slate-400 text-center">
+            Carregando agendamentos...
+          </p>
+        ) : !empresaId ? (
+          <p className="text-amber-300 text-center">
+            Nenhuma empresa vinculada a este usuário ainda.
+          </p>
         ) : agendamentos.length === 0 ? (
-          <p className="text-slate-500 text-center">Nenhum agendamento encontrado para este período.</p>
+          <p className="text-slate-500 text-center">
+            Nenhum agendamento encontrado para este período.
+          </p>
         ) : (
           <table className="w-full table-fixed text-white">
             <thead>
@@ -159,69 +197,57 @@ export default function AgendamentosPage() {
             </thead>
             <tbody>
               {agendamentos.map((ag) => (
-                <tr key={ag.id} className="border-b border-navy-800 hover:bg-navy-800 cursor-pointer">
+                <tr
+                  key={ag.id}
+                  className="border-b border-navy-800 hover:bg-navy-800 cursor-pointer"
+                >
                   <td className="py-2 px-4">{ag.cliente}</td>
                   <td className="py-2 px-4">{ag.servico}</td>
                   <td className="py-2 px-4">{formatarData(ag.data)}</td>
                   <td className="py-2 px-4">{formatarValor(ag.valor)}</td>
                   <td className="py-2 px-4">
                     <select
-                        value={ag.status || "pendente"}
-                        onChange={async (e) => {
-                            const novoStatus = e.target.value;
+                      value={ag.status || "pendente"}
+                      onChange={async (e) => {
+                        const novoStatus = e.target.value;
 
-                            const sucesso = await alterarStatus(
-                            ag.id,
-                            novoStatus
-                            );
+                        const sucesso = await alterarStatus(ag.id, novoStatus);
 
-                            if (sucesso) {
-                            setAgendamentos((lista) =>
-                                lista.map((item) =>
-                                item.id === ag.id
-                                    ? {
-                                        ...item,
-                                        status: novoStatus,
-                                    }
-                                    : item
-                                )
-                            );
-                            }
-                        }}
-                        className={`
-                            px-3 py-1 rounded-md
-                            text-sm font-medium
-                            border
-                            ${
-                            ag.status === "concluido"
-                                ? "bg-green-600 border-green-500 text-white"
-                                : ag.status === "cancelado"
-                                ? "bg-red-600 border-red-500 text-white"
-                                : ag.status === "confirmado"
-                                ? "bg-blue-600 border-blue-500 text-white"
-                                : "bg-yellow-600 border-yellow-500 text-white"
-                            }
-                        `}
-                        >
-                        <option value="pendente">
-                            Pendente
-                        </option>
-
-                        <option value="confirmado">
-                            Confirmado
-                        </option>
-
-                        <option value="concluido">
-                            Concluído
-                        </option>
-
-                        <option value="cancelado">
-                            Cancelado
-                        </option>
-                        </select>
-                    </td>
+                        if (sucesso) {
+                          setAgendamentos((lista) =>
+                            lista.map((item) =>
+                              item.id === ag.id
+                                ? {
+                                    ...item,
+                                    status: novoStatus,
+                                  }
+                                : item
+                            )
+                          );
+                        }
+                      }}
+                      className={`
+                        px-3 py-1 rounded-md
+                        text-sm font-medium
+                        border
+                        ${
+                          ag.status === "concluido"
+                            ? "bg-green-600 border-green-500 text-white"
+                            : ag.status === "cancelado"
+                            ? "bg-red-600 border-red-500 text-white"
+                            : ag.status === "confirmado"
+                            ? "bg-blue-600 border-blue-500 text-white"
+                            : "bg-yellow-600 border-yellow-500 text-white"
+                        }
+                      `}
+                    >
+                      <option value="pendente">Pendente</option>
+                      <option value="confirmado">Confirmado</option>
+                      <option value="concluido">Concluído</option>
+                      <option value="cancelado">Cancelado</option>
+                    </select>
+                  </td>
                 </tr>
-                
               ))}
             </tbody>
           </table>

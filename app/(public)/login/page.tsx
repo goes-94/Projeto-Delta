@@ -4,7 +4,8 @@ import { useState } from "react";
 import { signInWithEmailAndPassword } from "firebase/auth";
 import { auth } from "../../../firebaseConfig"; // Ajuste o caminho se necessário para o seu arquivo firebaseConfig
 import { useRouter } from "next/navigation";
-import { Lock, Mail } from "lucide-react";
+import Link from "next/link";
+import { Lock, Mail, Sparkles } from "lucide-react";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -33,8 +34,12 @@ export default function LoginPage() {
     <div className="min-h-screen flex items-center justify-center bg-navy-950 px-4">
       <div className="max-w-md w-full bg-navy-900 border border-navy-800 p-8 rounded-xl shadow-2xl space-y-6">
         <div className="text-center">
-          <h1 className="text-3xl font-bold text-gold-500 tracking-wider">TECH<span className="text-white">LION</span></h1>
-          <p className="text-sm text-slate-400 mt-1">Acesse sua conta para gerenciar o sistema</p>
+          <h1 className="text-3xl font-bold text-gold-500 tracking-wider">
+            TECH<span className="text-white">LION</span>
+          </h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Acesse sua conta para gerenciar o sistema
+          </p>
         </div>
 
         {erro && (
@@ -45,7 +50,9 @@ export default function LoginPage() {
 
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">E-mail</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1">
+              E-mail
+            </label>
             <div className="relative">
               <Mail className="absolute left-3 top-3 text-slate-500" size={18} />
               <input
@@ -60,7 +67,9 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-400 mb-1">Senha</label>
+            <label className="block text-xs font-medium text-slate-400 mb-1">
+              Senha
+            </label>
             <div className="relative">
               <Lock className="absolute left-3 top-3 text-slate-500" size={18} />
               <input
@@ -82,6 +91,24 @@ export default function LoginPage() {
             {carregando ? "Entrando..." : "Entrar no Sistema"}
           </button>
         </form>
+
+        <div className="pt-5 border-t border-navy-800 space-y-3 text-center">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gold-500/10 border border-gold-500/30 text-gold-400 text-xs font-medium">
+            <Sparkles size={14} />
+            <span>Os primeiros 7 dias são gratuitos</span>
+          </div>
+
+          <p className="text-xs text-slate-400">
+            Novo por aqui? Cadastre-se com seu e-mail, crie uma nova senha e comece seu teste gratuito.
+          </p>
+
+          <Link
+            href="/assinatura"
+            className="w-full inline-flex items-center justify-center py-2.5 px-4 rounded-lg border border-gold-500/50 text-gold-400 hover:bg-gold-500 hover:text-navy-950 font-semibold text-sm transition-all"
+          >
+            Cadastrar com E-mail e Criar Senha (7 dias grátis)
+          </Link>
+        </div>
       </div>
     </div>
   );

@@ -9,13 +9,26 @@ import {
   serverTimestamp,
   Timestamp,
   getDocs,
+  query,
+  where,
 } from "firebase/firestore";
+import { useAuth } from "../context/AuthContext";
 
 export default function CalendarioPage() {
   const router = useRouter();
+  const { user, empresaId, empresaLoading } = useAuth();
 
   const [membros, setMembros] = useState<
     { id: string; nome: string }[]
+  >([]);
+
+  const [servicos, setServicos] = useState<
+    {
+      id: string;
+      nome: string;
+      preco: number;
+      duracao: string;
+    }[]
   >([]);
 
   const [form, setForm] = useState({
@@ -24,7 +37,7 @@ export default function CalendarioPage() {
     servico: "",
     duracao: "",
     membro: "",
-    membroId:"",
+    membroId: "",
     data: "",
     horario: "",
     valor: "",
@@ -34,83 +47,90 @@ export default function CalendarioPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (empresaLoading) return;
+
+    if (!user || !empresaId) {
+      setMembros([]);
+      return;
+    }
+
     async function carregarMembros() {
       try {
-        const snapshot = await getDocs(
-          collection(db, "membros")
+        const q = query(
+          collection(db, "membros"),
+          where("empresaId", "==", empresaId)
         );
+        const snapshot = await getDocs(q);
 
-        const lista = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          nome: doc.data().nome || "",
+        const lista = snapshot.docs.map((docItem) => ({
+          id: docItem.id,
+          nome: docItem.data().nome || "",
         }));
 
         setMembros(lista);
-      } catch (error) {
-        console.error(
-          "Erro ao carregar membros:",
-          error
-        );
+      } catch (err) {
+        console.error("Erro ao carregar membros:", err);
       }
     }
 
     carregarMembros();
-  }, []);
+  }, [user, empresaId, empresaLoading]);
 
   useEffect(() => {
+    if (empresaLoading) return;
+
+    if (!user || !empresaId) {
+      setServicos([]);
+      return;
+    }
+
     async function carregarServicos() {
       try {
-        const snapshot = await getDocs(
-          collection(db, "servicos")
+        const q = query(
+          collection(db, "servicos"),
+          where("empresaId", "==", empresaId)
         );
+        const snapshot = await getDocs(q);
 
-        const lista = snapshot.docs.map((doc) => ({
-          id: doc.id,
-          nome: doc.data().nome || "",
-          preco: doc.data().preco || 0,
-          duracao: doc.data().duracao || "",
+        const lista = snapshot.docs.map((docItem) => ({
+          id: docItem.id,
+          nome: docItem.data().nome || "",
+          preco: docItem.data().preco || 0,
+          duracao: docItem.data().duracao || "",
         }));
 
         setServicos(lista);
-      } catch (error) {
-        console.error(
-          "Erro ao carregar serviços:",
-          error
-        );
+      } catch (err) {
+        console.error("Erro ao carregar serviços:", err);
       }
     }
 
     carregarServicos();
-  }, []);
+  }, [user, empresaId, empresaLoading]);
 
-  async function salvarAgendamento(
-    e: React.FormEvent
-  ) {
+  async function salvarAgendamento(e: React.FormEvent) {
     e.preventDefault();
+
+    if (!empresaId) {
+      setError("Nenhuma empresa vinculada a este usuário para salvar o agendamento.");
+      return;
+    }
 
     setLoading(true);
     setError(null);
 
     try {
-      const [ano, mes, dia] = form.data
-        .split("-")
-        .map(Number);
+      const [ano, mes, dia] = form.data.split("-").map(Number);
 
       const dataTimestamp = Timestamp.fromDate(
-        new Date(
-          ano,
-          mes - 1,
-          dia,
-          12,
-          0,
-          0
-        )
+        new Date(ano, mes - 1, dia, 12, 0, 0)
       );
 
       console.log("Membro:", form.membro);
       console.log("Membro ID:", form.membroId);
 
       await addDoc(collection(db, "agendamentos"), {
+        empresaId,
         cliente: form.cliente,
         whatsapp: form.whatsapp,
         servico: form.servico,
@@ -128,26 +148,13 @@ export default function CalendarioPage() {
     } catch (err) {
       console.error(err);
 
-      setError(
-        "Erro ao salvar o agendamento. Tente novamente."
-      );
-
+      setError("Erro ao salvar o agendamento. Tente novamente.");
       setLoading(false);
     }
   }
-  const [servicos, setServicos] = useState<
-    {
-      id: string;
-      nome: string;
-      preco: number;
-      duracao: string;
-    }[]
-  >([]);
 
   function handleChange(
-    e: React.ChangeEvent<
-      HTMLInputElement | HTMLSelectElement
-    >
+    e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
   ) {
     setForm({
       ...form,
@@ -161,10 +168,13 @@ export default function CalendarioPage() {
         Novo Agendamento
       </h1>
 
-      <form
-        onSubmit={salvarAgendamento}
-        className="space-y-4"
-      >
+      {!empresaLoading && !empresaId && (
+        <p className="text-amber-300 text-sm mb-4">
+          Nenhuma empresa vinculada a este usuário ainda.
+        </p>
+      )}
+
+      <form onSubmit={salvarAgendamento} className="space-y-4">
         <input
           name="cliente"
           type="text"
@@ -175,7 +185,7 @@ export default function CalendarioPage() {
           className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white focus:outline-none focus:ring-2 focus:ring-gold-500"
         />
 
-          <input
+        <input
           name="whatsapp"
           type="text"
           placeholder="WhatsApp (ex: (11) 99999-9999)"
@@ -188,10 +198,9 @@ export default function CalendarioPage() {
         <select
           value={form.servico}
           onChange={(e) => {
-            const servicoSelecionado =
-              servicos.find(
-                (s) => s.nome === e.target.value
-              );
+            const servicoSelecionado = servicos.find(
+              (s) => s.nome === e.target.value
+            );
 
             if (!servicoSelecionado) return;
 
@@ -204,14 +213,14 @@ export default function CalendarioPage() {
           }}
           required
           className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white"
-          >
+        >
           <option value="" className="text-black">
             Selecione um serviço
           </option>
 
           {servicos.map((servico) => (
             <option
-            className="text-black"
+              className="text-black"
               key={servico.id}
               value={servico.nome}
             >
@@ -221,37 +230,36 @@ export default function CalendarioPage() {
         </select>
 
         <select
-        value={form.membroId}
-        onChange={(e) => {
-            const membroSelecionado =
-            membros.find(
-                (m) => m.id === e.target.value
+          value={form.membroId}
+          onChange={(e) => {
+            const membroSelecionado = membros.find(
+              (m) => m.id === e.target.value
             );
 
             if (!membroSelecionado) return;
 
             setForm({
-            ...form,
-            membroId: membroSelecionado.id,
-            membro: membroSelecionado.nome,
+              ...form,
+              membroId: membroSelecionado.id,
+              membro: membroSelecionado.nome,
             });
-        }}
-        required
-        className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white"
+          }}
+          required
+          className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white"
         >
-        <option value="" className="text-black">
+          <option value="" className="text-black">
             Selecione um membro
-        </option>
+          </option>
 
-        {membros.map((membro) => (
+          {membros.map((membro) => (
             <option
-            className="text-black"
-            key={membro.id}
-            value={membro.id}
+              className="text-black"
+              key={membro.id}
+              value={membro.id}
             >
-            {membro.nome}
+              {membro.nome}
             </option>
-        ))}
+          ))}
         </select>
 
         <input
@@ -284,20 +292,14 @@ export default function CalendarioPage() {
           className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white focus:outline-none focus:ring-2 focus:ring-gold-500"
         />
 
-        {error && (
-          <p className="text-red-500">
-            {error}
-          </p>
-        )}
+        {error && <p className="text-red-500">{error}</p>}
 
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || empresaLoading || !empresaId}
           className="bg-gold-500 w-full py-2 rounded font-semibold text-navy-900 hover:bg-gold-600 transition disabled:opacity-70"
         >
-          {loading
-            ? "Salvando..."
-            : "Salvar Agendamento"}
+          {loading ? "Salvando..." : "Salvar Agendamento"}
         </button>
       </form>
     </div>
