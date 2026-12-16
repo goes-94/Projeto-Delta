@@ -35,7 +35,7 @@ export default function LoginPage() {
       <div className="max-w-md w-full bg-navy-900 border border-navy-800 p-8 rounded-xl shadow-2xl space-y-6">
         <div className="text-center">
           <h1 className="text-3xl font-bold text-gold-500 tracking-wider">
-            TECH<span className="text-white">LION</span>
+            AGENDA<span className="text-white">-VIVA</span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             Acesse sua conta para gerenciar o sistema

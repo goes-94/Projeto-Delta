@@ -25,7 +25,16 @@ import {
   Scissors,
   Search,
   BellRing,
+  Megaphone,
+  Send,
+  CheckCircle2,
 } from "lucide-react";
+
+interface HistoricoItem {
+  servico: string;
+  data: string;
+  valor: number;
+}
 
 interface Cliente {
   id: string;
@@ -33,11 +42,26 @@ interface Cliente {
   nome: string;
   whatsapp: string;
   email: string;
-  historicoServicos: {
-    servico: string;
-    data: string;
-    valor: number;
-  }[];
+  historicoServicos: HistoricoItem[];
+  idsDocumentos?: string[];
+  servicosContratados?: string[];
+  totalCortes?: number;
+  historicoUnificadoCache?: HistoricoItem[];
+}
+
+function normalizarTelefone(fone?: string) {
+  return (fone || "").replace(/\D/g, "");
+}
+
+function chaveIdentidadeCliente(nome?: string, whatsapp?: string, email?: string) {
+  const telLimpo = normalizarTelefone(whatsapp);
+  if (telLimpo) return `tel:${telLimpo}`;
+
+  const emailLimpo = (email || "").trim().toLowerCase();
+  if (emailLimpo) return `email:${emailLimpo}`;
+
+  const nomeLimpo = (nome || "").trim().toLowerCase();
+  return `nome:${nomeLimpo}`;
 }
 
 export default function ClientesPage() {
@@ -51,6 +75,7 @@ export default function ClientesPage() {
   const [modalAdicionarAberto, setModalAdicionarAberto] = useState(false);
   const [modalEditarAberto, setModalEditarAberto] = useState(false);
   const [modalHistoricoAberto, setModalHistoricoAberto] = useState(false);
+  const [modalPromocaoAberto, setModalPromocaoAberto] = useState(false);
 
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null);
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
@@ -60,6 +85,18 @@ export default function ClientesPage() {
   const [novoWhatsapp, setNovoWhatsapp] = useState("");
   const [novoEmail, setNovoEmail] = useState("");
   const [salvandoCliente, setSalvandoCliente] = useState(false);
+
+  // Estados do envio de promoção para todos os clientes
+  const [canalPromocao, setCanalPromocao] = useState<"whatsapp" | "email">("whatsapp");
+  const [assuntoPromocao, setAssuntoPromocao] = useState(
+    "Promoção especial na barbearia!"
+  );
+  const [mensagemPromocao, setMensagemPromocao] = useState(
+    "Olá {nome}! Temos uma promoção especial esta semana na barbearia. Garanta já o seu horário! ✂️🔥"
+  );
+  const [enviadosNaSessao, setEnviadosNaSessao] = useState<string[]>([]);
+  const [enviandoLote, setEnviandoLote] = useState(false);
+  const [resumoLote, setResumoLote] = useState<string | null>(null);
 
   // 1. Buscar clientes e agendamentos da empresa em tempo real
   useEffect(() => {
@@ -120,24 +157,50 @@ export default function ClientesPage() {
   }, [user, empresaId, empresaLoading]);
 
   // Função auxiliar para juntar o histórico cadastrado com os agendamentos reais do Firestore baseados no WhatsApp
-  function obterHistoricoUnificado(cliente: Cliente) {
-    const historicoMap = new Map();
-
-    if (cliente.historicoServicos) {
-      cliente.historicoServicos.forEach((item) => {
-        const chave = `${item.servico}-${item.data}`;
-        historicoMap.set(chave, item);
-      });
+  function obterHistoricoUnificado(cliente: Cliente): HistoricoItem[] {
+    if (cliente.historicoUnificadoCache) {
+      return cliente.historicoUnificadoCache;
     }
 
+    const historicoMap = new Map<string, HistoricoItem>();
+    const idsSet = new Set<string>([
+      cliente.id,
+      ...(cliente.idsDocumentos || []),
+    ]);
+
+    const todasFontes: Cliente[] = [
+      cliente,
+      ...clientes.filter((c) => {
+        const mesmaChave =
+          chaveIdentidadeCliente(c.nome, c.whatsapp, c.email) ===
+          chaveIdentidadeCliente(cliente.nome, cliente.whatsapp, cliente.email);
+        return mesmaChave || idsSet.has(c.id);
+      }),
+    ];
+
+    todasFontes.forEach((fonte) => {
+      if (fonte.historicoServicos) {
+        fonte.historicoServicos.forEach((item) => {
+          const chave = `${item.servico}-${item.data}`;
+          historicoMap.set(chave, item);
+        });
+      }
+    });
+
+    const telCliente = normalizarTelefone(cliente.whatsapp);
+
     agendamentosGeral.forEach((ag) => {
-      if (
-        ag.whatsapp &&
-        cliente.whatsapp &&
-        ag.whatsapp.replace(/\D/g, "") === cliente.whatsapp.replace(/\D/g, "")
-      ) {
-        if (ag.data && ag.servico) {
-          const dataObj = ag.data.toDate ? ag.data.toDate() : new Date(ag.data);
+      const telAg = normalizarTelefone(ag.whatsapp);
+      const mesmoTelefone = telCliente && telAg && telCliente === telAg;
+      const mesmoNome =
+        !telCliente &&
+        ag.cliente &&
+        cliente.nome &&
+        ag.cliente.trim().toLowerCase() === cliente.nome.trim().toLowerCase();
+
+      if ((mesmoTelefone || mesmoNome) && ag.data && ag.servico) {
+        const dataObj = ag.data.toDate ? ag.data.toDate() : new Date(ag.data);
+        if (!isNaN(dataObj.getTime())) {
           const dia = String(dataObj.getDate()).padStart(2, "0");
           const mes = String(dataObj.getMonth() + 1).padStart(2, "0");
           const ano = dataObj.getFullYear();
@@ -154,6 +217,178 @@ export default function ClientesPage() {
     });
 
     return Array.from(historicoMap.values());
+  }
+
+  // Consolida clientes duplicados apenas na exibição da página, mantendo todos os registros no Firestore
+  function obterClientesConsolidados(): Cliente[] {
+    const gruposMap = new Map<string, Cliente[]>();
+
+    clientes.forEach((cliente) => {
+      const chave = chaveIdentidadeCliente(
+        cliente.nome,
+        cliente.whatsapp,
+        cliente.email
+      );
+      const grupoAtual = gruposMap.get(chave) || [];
+      grupoAtual.push(cliente);
+      gruposMap.set(chave, grupoAtual);
+    });
+
+    return Array.from(gruposMap.values()).map((grupo) => {
+      const principal = grupo[0];
+      const nomeMelhor =
+        grupo.find((c) => c.nome.trim().length > 0)?.nome || principal.nome;
+      const whatsappMelhor =
+        grupo.find((c) => normalizarTelefone(c.whatsapp).length > 0)
+          ?.whatsapp || principal.whatsapp;
+      const emailMelhor =
+        grupo.find((c) => c.email.trim().length > 0)?.email || principal.email;
+
+      const historicoCombinadoMap = new Map<string, HistoricoItem>();
+      grupo.forEach((docCliente) => {
+        (docCliente.historicoServicos || []).forEach((item) => {
+          historicoCombinadoMap.set(`${item.servico}-${item.data}`, item);
+        });
+      });
+
+      const telCliente = normalizarTelefone(whatsappMelhor);
+      agendamentosGeral.forEach((ag) => {
+        const telAg = normalizarTelefone(ag.whatsapp);
+        const mesmoTelefone = telCliente && telAg && telCliente === telAg;
+        const mesmoNome =
+          !telCliente &&
+          ag.cliente &&
+          nomeMelhor &&
+          ag.cliente.trim().toLowerCase() === nomeMelhor.trim().toLowerCase();
+
+        if ((mesmoTelefone || mesmoNome) && ag.data && ag.servico) {
+          const dataObj = ag.data.toDate ? ag.data.toDate() : new Date(ag.data);
+          if (!isNaN(dataObj.getTime())) {
+            const dia = String(dataObj.getDate()).padStart(2, "0");
+            const mes = String(dataObj.getMonth() + 1).padStart(2, "0");
+            const ano = dataObj.getFullYear();
+            const dataFormatada = `${dia}/${mes}/${ano}`;
+            historicoCombinadoMap.set(`${ag.servico}-${dataFormatada}`, {
+              servico: ag.servico,
+              data: dataFormatada,
+              valor: Number(ag.valor || 0),
+            });
+          }
+        }
+      });
+
+      const historicoUnificado = Array.from(historicoCombinadoMap.values());
+      const servicosUnicos = Array.from(
+        new Set(
+          historicoUnificado
+            .map((h) => (h.servico || "").trim())
+            .filter((s) => s.length > 0)
+        )
+      );
+
+      return {
+        ...principal,
+        nome: nomeMelhor,
+        whatsapp: whatsappMelhor,
+        email: emailMelhor,
+        idsDocumentos: grupo.map((g) => g.id),
+        servicosContratados: servicosUnicos,
+        totalCortes: historicoUnificado.length,
+        historicoUnificadoCache: historicoUnificado,
+      };
+    });
+  }
+
+  const clientesConsolidados = obterClientesConsolidados();
+
+  function formatarMensagemPromocao(cliente: Cliente) {
+    const primeiroNome = (cliente.nome || "Cliente").trim().split(" ")[0];
+    return mensagemPromocao
+      .replace(/\{nome\}/gi, primeiroNome)
+      .replace(/\{nome_completo\}/gi, cliente.nome || "Cliente");
+  }
+
+  function marcarComoEnviado(chaveCliente: string) {
+    setEnviadosNaSessao((prev) =>
+      prev.includes(chaveCliente) ? prev : [...prev, chaveCliente]
+    );
+  }
+
+  async function handleEnviarLoteWhatsApp() {
+    if (!empresaId || clientesComWhatsapp.length === 0) return;
+
+    setEnviandoLote(true);
+    setResumoLote(null);
+
+    try {
+      const payload = {
+        empresaId,
+        envios: clientesComWhatsapp.map((cliente) => ({
+          clienteId: cliente.id,
+          nome: cliente.nome,
+          whatsapp: normalizarTelefone(cliente.whatsapp),
+          mensagem: formatarMensagemPromocao(cliente),
+        })),
+      };
+
+      const res = await fetch("/api/promocoes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || "Falha ao enviar lote de promoções.");
+      }
+
+      const idsSucesso: string[] = (data.resultados || [])
+        .filter((r: any) => r.status === "enviado" && r.clienteId)
+        .map((r: any) => r.clienteId);
+
+      if (idsSucesso.length > 0) {
+        setEnviadosNaSessao((prev) =>
+          Array.from(new Set([...prev, ...idsSucesso]))
+        );
+      }
+
+      setResumoLote(
+        `Lote finalizado: ${data.enviados ?? 0} enviado(s) e ${data.erros ?? 0} erro(s).`
+      );
+    } catch (err: any) {
+      setResumoLote(
+        err?.message || "Erro ao enviar promoções em lote via Evolution API."
+      );
+    } finally {
+      setEnviandoLote(false);
+    }
+  }
+
+  function enviarPromocaoTodosEmail() {
+    const destinatarios = clientesConsolidados
+      .map((c) => (c.email || "").trim())
+      .filter((e) => e.length > 0);
+
+    if (destinatarios.length === 0) {
+      alert("Nenhum cliente cadastrado possui e-mail.");
+      return;
+    }
+
+    const textoExemplo = formatarMensagemPromocao({
+      id: "exemplo",
+      nome: "Cliente",
+      whatsapp: "",
+      email: "",
+      historicoServicos: [],
+    });
+
+    const mailtoUrl = `mailto:?bcc=${encodeURIComponent(
+      destinatarios.join(",")
+    )}&subject=${encodeURIComponent(
+      assuntoPromocao
+    )}&body=${encodeURIComponent(textoExemplo)}`;
+
+    window.open(mailtoUrl, "_blank");
   }
 
   // Salvar novo cliente e já puxar agendamentos existentes da mesma empresa se houver
@@ -212,18 +447,27 @@ export default function ClientesPage() {
     }
   }
 
-  // Atualizar cliente existente
+  // Atualizar cliente existente (atualiza o documento principal e eventuais duplicatas vinculadas na linha)
   async function handleSalvarEdicao(e: React.FormEvent) {
     e.preventDefault();
     if (!clienteSelecionado) return;
 
     try {
-      const clienteRef = doc(db, "clientes", clienteSelecionado.id);
-      await updateDoc(clienteRef, {
-        nome: clienteSelecionado.nome,
-        whatsapp: clienteSelecionado.whatsapp,
-        email: clienteSelecionado.email,
-      });
+      const idsParaAtualizar =
+        clienteSelecionado.idsDocumentos &&
+        clienteSelecionado.idsDocumentos.length > 0
+          ? clienteSelecionado.idsDocumentos
+          : [clienteSelecionado.id];
+
+      await Promise.all(
+        idsParaAtualizar.map((docId) =>
+          updateDoc(doc(db, "clientes", docId), {
+            nome: clienteSelecionado.nome,
+            whatsapp: clienteSelecionado.whatsapp,
+            email: clienteSelecionado.email,
+          })
+        )
+      );
 
       setModalEditarAberto(false);
       setClienteSelecionado(null);
@@ -235,10 +479,17 @@ export default function ClientesPage() {
   }
 
   // Excluir cliente
-  async function handleExcluirCliente(id: string) {
+  async function handleExcluirCliente(cliente: Cliente) {
     if (!window.confirm("Deseja realmente excluir este cliente?")) return;
     try {
-      await deleteDoc(doc(db, "clientes", id));
+      const idsParaExcluir =
+        cliente.idsDocumentos && cliente.idsDocumentos.length > 0
+          ? cliente.idsDocumentos
+          : [cliente.id];
+
+      await Promise.all(
+        idsParaExcluir.map((docId) => deleteDoc(doc(db, "clientes", docId)))
+      );
       alert("Cliente excluído com sucesso!");
     } catch (error) {
       console.error("Erro ao excluir cliente:", error);
@@ -277,17 +528,25 @@ export default function ClientesPage() {
     return Math.floor(diferencaEmTempo / (1000 * 3600 * 24));
   }
 
-  const clientesFiltrados = clientes.filter(
+  const clientesFiltrados = clientesConsolidados.filter(
     (c) =>
       c.nome.toLowerCase().includes(busca.toLowerCase()) ||
       c.whatsapp.includes(busca)
   );
 
-  const clientesParaLembrete = clientes.filter((c) => {
+  const clientesParaLembrete = clientesConsolidados.filter((c) => {
     const historicoUnificado = obterHistoricoUnificado(c);
     const dias = calcularDiasInativo(historicoUnificado);
     return historicoUnificado.length > 0 && dias >= 15;
   });
+
+  const clientesComWhatsapp = clientesConsolidados.filter(
+    (c) => normalizarTelefone(c.whatsapp).length > 0
+  );
+
+  const clientesComEmail = clientesConsolidados.filter(
+    (c) => (c.email || "").trim().length > 0
+  );
 
   return (
     <div className="space-y-6">
@@ -302,16 +561,32 @@ export default function ClientesPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-4 w-full md:w-auto justify-between md:justify-end">
+        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto justify-between md:justify-end">
           <div className="bg-navy-900 border border-navy-800 px-4 py-2 rounded-xl flex items-center gap-3">
             <div className="p-2 bg-gold-500/10 rounded-lg text-gold-500">
               <Users size={20} />
             </div>
             <div>
               <p className="text-xs text-slate-400">Total Cadastrados</p>
-              <p className="text-lg font-bold text-white">{clientes.length}</p>
+              <p className="text-lg font-bold text-white">
+                {clientesConsolidados.length}
+              </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setResumoLote(null);
+              setModalPromocaoAberto(true);
+            }}
+            disabled={
+              empresaLoading || !empresaId || clientesConsolidados.length === 0
+            }
+            className="bg-navy-800 hover:bg-navy-700 disabled:opacity-50 text-gold-400 border border-gold-500/40 px-4 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg cursor-pointer"
+          >
+            <Megaphone size={18} /> Enviar Promoção
+          </button>
 
           <button
             onClick={() => setModalAdicionarAberto(true)}
@@ -397,6 +672,7 @@ export default function ClientesPage() {
                 <th className="p-4 font-semibold">Cliente</th>
                 <th className="p-4 font-semibold">WhatsApp</th>
                 <th className="p-4 font-semibold">E-mail</th>
+                <th className="p-4 font-semibold">Serviços & Cortes</th>
                 <th className="p-4 font-semibold text-center">
                   Último Atendimento
                 </th>
@@ -408,7 +684,7 @@ export default function ClientesPage() {
               {clientesFiltrados.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="p-8 text-center text-slate-500 italic"
                   >
                     Nenhum cliente encontrado.
@@ -420,6 +696,9 @@ export default function ClientesPage() {
                   const ultimoServico =
                     historicoUnificado[historicoUnificado.length - 1];
                   const diasInativo = calcularDiasInativo(historicoUnificado);
+                  const servicosContratados = cliente.servicosContratados || [];
+                  const totalCortes =
+                    cliente.totalCortes ?? historicoUnificado.length;
 
                   return (
                     <tr
@@ -427,7 +706,7 @@ export default function ClientesPage() {
                       className="hover:bg-navy-800/40 transition"
                     >
                       <td className="p-4 flex items-center gap-3">
-                        <div className="w-9 h-9 bg-navy-800 rounded-full flex items-center justify-center text-gold-500 font-bold border border-navy-700 text-xs">
+                        <div className="w-9 h-9 bg-navy-800 rounded-full flex items-center justify-center text-gold-500 font-bold border border-navy-700 text-xs shrink-0">
                           {cliente.nome
                             ? cliente.nome
                                 .split(" ")
@@ -463,6 +742,33 @@ export default function ClientesPage() {
                             Não informado
                           </span>
                         )}
+                      </td>
+
+                      <td className="p-4 text-slate-300">
+                        <div className="space-y-1">
+                          <span className="text-xs font-semibold text-gold-400 block">
+                            {totalCortes}{" "}
+                            {totalCortes === 1
+                              ? "corte / atendimento"
+                              : "cortes / atendimentos"}
+                          </span>
+                          {servicosContratados.length > 0 ? (
+                            <div className="flex flex-wrap gap-1 max-w-[230px]">
+                              {servicosContratados.map((serv) => (
+                                <span
+                                  key={serv}
+                                  className="text-[11px] bg-navy-800 text-slate-200 px-2 py-0.5 rounded border border-navy-700"
+                                >
+                                  {serv}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-500 italic">
+                              Sem serviços ainda
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       <td className="p-4 text-center text-slate-300">
@@ -545,7 +851,7 @@ export default function ClientesPage() {
                             </button>
                             <button
                               onClick={() => {
-                                handleExcluirCliente(cliente.id);
+                                handleExcluirCliente(cliente);
                                 setMenuAberto(null);
                               }}
                               className="w-full px-4 py-2.5 text-xs text-red-400 hover:bg-navy-700 flex items-center gap-2 transition border-t border-navy-700/50"
@@ -563,6 +869,177 @@ export default function ClientesPage() {
           </table>
         </div>
       </div>
+
+      {/* MODAL: Criar e Enviar Promoção para Todos os Clientes */}
+      {modalPromocaoAberto && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+          <div className="bg-navy-900 border border-navy-800 p-6 rounded-2xl w-full max-w-2xl relative shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <button
+              onClick={() => setModalPromocaoAberto(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <div>
+              <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                <Megaphone className="text-gold-500" size={22} /> Enviar Promoção
+                para Clientes
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Use <span className="text-gold-400 font-semibold">{"{nome}"}</span>{" "}
+                para personalizar com o primeiro nome de cada cliente.
+              </p>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setCanalPromocao("whatsapp")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                  canalPromocao === "whatsapp"
+                    ? "bg-green-600 text-white"
+                    : "bg-navy-800 text-slate-300 border border-navy-700"
+                }`}
+              >
+                <Phone size={14} /> WhatsApp ({clientesComWhatsapp.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setCanalPromocao("email")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                  canalPromocao === "email"
+                    ? "bg-gold-500 text-navy-900"
+                    : "bg-navy-800 text-slate-300 border border-navy-700"
+                }`}
+              >
+                <Mail size={14} /> E-mail ({clientesComEmail.length})
+              </button>
+            </div>
+
+            {canalPromocao === "email" && (
+              <div>
+                <label className="text-xs text-slate-400">
+                  Assunto do E-mail
+                </label>
+                <input
+                  type="text"
+                  value={assuntoPromocao}
+                  onChange={(e) => setAssuntoPromocao(e.target.value)}
+                  className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="text-xs text-slate-400">
+                Mensagem da Promoção
+              </label>
+              <textarea
+                rows={4}
+                value={mensagemPromocao}
+                onChange={(e) => setMensagemPromocao(e.target.value)}
+                className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm outline-none focus:border-gold-500"
+              />
+            </div>
+
+            {canalPromocao === "whatsapp" ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <span>
+                    Destinatários com WhatsApp ({clientesComWhatsapp.length})
+                  </span>
+                  <span>
+                    Enviados nesta sessão: {enviadosNaSessao.length}/
+                    {clientesComWhatsapp.length}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 bg-navy-950/60 border border-navy-800 p-3 rounded-xl">
+                  <div className="text-xs text-slate-300">
+                    Disparo automático em lote no back-end (Evolution API) com
+                    intervalo entre mensagens.
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      enviandoLote || clientesComWhatsapp.length === 0
+                    }
+                    onClick={handleEnviarLoteWhatsApp}
+                    className="px-4 py-2 rounded-lg text-xs font-bold bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  >
+                    <Send size={13} />
+                    {enviandoLote
+                      ? "Enviando lote..."
+                      : `Enviar Lote (${clientesComWhatsapp.length})`}
+                  </button>
+                </div>
+
+                {resumoLote && (
+                  <div className="text-xs px-3.5 py-2.5 rounded-lg bg-navy-800 border border-gold-500/30 text-gold-300">
+                    {resumoLote}
+                  </div>
+                )}
+
+                <div className="max-h-52 overflow-y-auto space-y-2 pr-1">
+                  {clientesComWhatsapp.length === 0 ? (
+                    <p className="text-xs text-slate-500 italic py-4 text-center">
+                      Nenhum cliente com WhatsApp cadastrado.
+                    </p>
+                  ) : (
+                    clientesComWhatsapp.map((cliente) => {
+                      const jaEnviou = enviadosNaSessao.includes(cliente.id);
+                      return (
+                        <div
+                          key={cliente.id}
+                          className="flex items-center justify-between gap-3 bg-navy-800/60 border border-navy-700 px-3.5 py-2.5 rounded-xl text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-white">
+                              {cliente.nome}
+                            </p>
+                            <p className="text-slate-400">{cliente.whatsapp}</p>
+                          </div>
+
+                          <span
+                            className={`px-3 py-1 rounded-lg font-bold flex items-center gap-1.5 ${
+                              jaEnviou
+                                ? "bg-emerald-950 text-emerald-400 border border-emerald-700/50"
+                                : "bg-navy-900 text-slate-300 border border-navy-700"
+                            }`}
+                          >
+                            {jaEnviou ? (
+                              <>
+                                <CheckCircle2 size={14} /> Enviado
+                              </>
+                            ) : (
+                              <>Na fila do lote</>
+                            )}
+                          </span>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-3 pt-2">
+                <span className="text-xs text-slate-400">
+                  Abre o app de e-mail com {clientesComEmail.length} cliente(s)
+                  em cópia oculta (CCO).
+                </span>
+                <button
+                  type="button"
+                  onClick={enviarPromocaoTodosEmail}
+                  className="px-4 py-2.5 bg-gold-500 hover:bg-gold-600 text-navy-900 font-bold rounded-xl text-xs flex items-center gap-2 transition cursor-pointer"
+                >
+                  <Send size={14} /> Abrir E-mail para Todos
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* MODAL: Visualizar Serviços Contratados (Com Histórico Unificado) */}
       {modalHistoricoAberto && clienteSelecionado && (
