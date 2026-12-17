@@ -1,6 +1,8 @@
+
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // outras configurações válidas aqui
+  allowedDevOrigins: ["192.168.0.100"],
 };
 
 module.exports = nextConfig;

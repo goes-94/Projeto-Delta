@@ -28,6 +28,8 @@ import {
   Megaphone,
   Send,
   CheckCircle2,
+  QrCode,
+  RefreshCw,
 } from "lucide-react";
 
 interface HistoricoItem {
@@ -76,6 +78,7 @@ export default function ClientesPage() {
   const [modalEditarAberto, setModalEditarAberto] = useState(false);
   const [modalHistoricoAberto, setModalHistoricoAberto] = useState(false);
   const [modalPromocaoAberto, setModalPromocaoAberto] = useState(false);
+  const [modalWhatsappAberto, setModalWhatsappAberto] = useState(false);
 
   const [clienteSelecionado, setClienteSelecionado] = useState<Cliente | null>(null);
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
@@ -97,6 +100,14 @@ export default function ClientesPage() {
   const [enviadosNaSessao, setEnviadosNaSessao] = useState<string[]>([]);
   const [enviandoLote, setEnviandoLote] = useState(false);
   const [resumoLote, setResumoLote] = useState<string | null>(null);
+
+  // Estados da conexão WhatsApp (Evolution API)
+  const [carregandoQr, setCarregandoQr] = useState(false);
+  const [qrCodeSrc, setQrCodeSrc] = useState<string | null>(null);
+  const [statusWhatsapp, setStatusWhatsapp] = useState<string>(
+    "Clique em gerar QR Code para conectar o WhatsApp desta barbearia."
+  );
+  const [whatsappConectado, setWhatsappConectado] = useState(false);
 
   // 1. Buscar clientes e agendamentos da empresa em tempo real
   useEffect(() => {
@@ -314,6 +325,54 @@ export default function ClientesPage() {
     );
   }
 
+  async function handleIniciarConexaoWhatsapp() {
+    if (!empresaId) return;
+
+    setCarregandoQr(true);
+    setQrCodeSrc(null);
+    setWhatsappConectado(false);
+    setStatusWhatsapp("Preparando instância da barbearia...");
+
+    try {
+      const res = await fetch("/api/whatsapp/conectar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ empresaId }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data?.error || "Não foi possível obter o QR Code na Evolution API."
+        );
+      }
+
+      if (data.conectado) {
+        setWhatsappConectado(true);
+        setStatusWhatsapp("WhatsApp conectado e pronto para envios em lote.");
+      } else if (data.qrcode) {
+        const src = String(data.qrcode).startsWith("data:image")
+          ? String(data.qrcode)
+          : `data:image/png;base64,${data.qrcode}`;
+        setQrCodeSrc(src);
+        setStatusWhatsapp(
+          "Escaneie o QR Code com o WhatsApp da loja (Dispositivos conectados)."
+        );
+      } else {
+        setStatusWhatsapp(
+          data.mensagem ||
+            "Instância criada. Clique em Atualizar QR Code para exibir."
+        );
+      }
+    } catch (err: any) {
+      setStatusWhatsapp(
+        err?.message || "Erro ao conectar WhatsApp via Evolution API."
+      );
+    } finally {
+      setCarregandoQr(false);
+    }
+  }
+
   async function handleEnviarLoteWhatsApp() {
     if (!empresaId || clientesComWhatsapp.length === 0) return;
 
@@ -352,8 +411,14 @@ export default function ClientesPage() {
         );
       }
 
+      const primeiroErro = (data.resultados || []).find(
+        (r: any) => r.status === "erro"
+      );
+
       setResumoLote(
-        `Lote finalizado: ${data.enviados ?? 0} enviado(s) e ${data.erros ?? 0} erro(s).`
+        `Lote finalizado: ${data.enviados ?? 0} enviado(s) e ${data.erros ?? 0} erro(s).${
+          primeiroErro?.detalhe ? ` Motivo: ${primeiroErro.detalhe}` : ""
+        }`
       );
     } catch (err: any) {
       setResumoLote(
@@ -573,6 +638,18 @@ export default function ClientesPage() {
               </p>
             </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setModalWhatsappAberto(true);
+              handleIniciarConexaoWhatsapp();
+            }}
+            disabled={empresaLoading || !empresaId}
+            className="bg-emerald-950/60 hover:bg-emerald-900/60 disabled:opacity-50 text-emerald-400 border border-emerald-700/50 px-4 py-2.5 rounded-xl font-bold flex items-center gap-2 transition-all shadow-lg cursor-pointer"
+          >
+            <QrCode size={18} /> Conectar WhatsApp
+          </button>
 
           <button
             type="button"
@@ -869,6 +946,66 @@ export default function ClientesPage() {
           </table>
         </div>
       </div>
+
+      {/* MODAL: Conectar WhatsApp da Barbearia (Evolution API) */}
+      {modalWhatsappAberto && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
+          <div className="bg-navy-900 border border-navy-800 p-6 rounded-2xl w-full max-w-md relative shadow-2xl space-y-4">
+            <button
+              onClick={() => setModalWhatsappAberto(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-white font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+
+            <div>
+              <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                <QrCode className="text-emerald-400" size={22} /> Conectar
+                WhatsApp da Loja
+              </h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Instância: <span className="text-white font-mono">agenda_viva_{empresaId}</span>
+              </p>
+            </div>
+
+            <div className="bg-navy-950/60 border border-navy-800 rounded-xl p-4 flex flex-col items-center justify-center min-h-[220px] text-center space-y-3">
+              {carregandoQr ? (
+                <p className="text-xs text-slate-300">
+                  Gerando QR Code na Evolution API...
+                </p>
+              ) : whatsappConectado ? (
+                <div className="space-y-1 text-emerald-400">
+                  <CheckCircle2 size={36} className="mx-auto" />
+                  <p className="text-sm font-bold">WhatsApp Conectado</p>
+                  <p className="text-xs text-slate-400">{statusWhatsapp}</p>
+                </div>
+              ) : qrCodeSrc ? (
+                <img
+                  src={qrCodeSrc}
+                  alt="QR Code WhatsApp"
+                  className="w-48 h-48 rounded-lg bg-white p-2"
+                />
+              ) : null}
+
+              {!whatsappConectado && (
+                <p className="text-xs text-slate-300">{statusWhatsapp}</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={carregandoQr}
+                onClick={handleIniciarConexaoWhatsapp}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <RefreshCw size={14} />
+                {carregandoQr ? "Atualizando..." : "Atualizar QR Code"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: Criar e Enviar Promoção para Todos os Clientes */}
       {modalPromocaoAberto && (
