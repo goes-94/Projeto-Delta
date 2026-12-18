@@ -333,44 +333,71 @@ export default function ClientesPage() {
     setWhatsappConectado(false);
     setStatusWhatsapp("Preparando instância da barbearia...");
 
-    try {
-      const res = await fetch("/api/whatsapp/conectar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ empresaId }),
-      });
+try {
+  const endpoint = "/api/whatsapp/conectar";
+  console.log("[DEBUG WhatsApp] Enviando requisição:", {
+    endpoint,
+    empresaId,
+  });
 
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(
-          data?.error || "Não foi possível obter o QR Code na Evolution API."
-        );
-      }
+  const res = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ empresaId }),
+  });
 
-      if (data.conectado) {
-        setWhatsappConectado(true);
-        setStatusWhatsapp("WhatsApp conectado e pronto para envios em lote.");
-      } else if (data.qrcode) {
-        const src = String(data.qrcode).startsWith("data:image")
-          ? String(data.qrcode)
-          : `data:image/png;base64,${data.qrcode}`;
-        setQrCodeSrc(src);
-        setStatusWhatsapp(
-          "Escaneie o QR Code com o WhatsApp da loja (Dispositivos conectados)."
-        );
-      } else {
-        setStatusWhatsapp(
-          data.mensagem ||
-            "Instância criada. Clique em Atualizar QR Code para exibir."
-        );
-      }
-    } catch (err: any) {
-      setStatusWhatsapp(
-        err?.message || "Erro ao conectar WhatsApp via Evolution API."
-      );
-    } finally {
-      setCarregandoQr(false);
-    }
+  const rawText = await res.text();
+  let data: Record<string, any> = {};
+  try {
+    data = rawText ? JSON.parse(rawText) : {};
+  } catch (parseErr) {
+    console.warn("[DEBUG WhatsApp] Resposta não é JSON válido:", rawText);
+  }
+
+  console.log("[DEBUG WhatsApp] Resposta recebida:", {
+    url: res.url,
+    status: res.status,
+    statusText: res.statusText,
+    ok: res.ok,
+    data,
+    rawText: rawText.slice(0, 500),
+  });
+
+  if (!res.ok) {
+    const msg =
+      data?.error ||
+      data?.message ||
+      (typeof rawText === "string" && rawText.trim()
+        ? rawText.trim().slice(0, 200)
+        : `HTTP ${res.status} (${res.statusText || "Unauthorized"})`);
+    throw new Error(`[HTTP ${res.status}] ${msg}`);
+  }
+
+  if (data.conectado) {
+    setWhatsappConectado(true);
+    setStatusWhatsapp("WhatsApp conectado e pronto para envios em lote.");
+  } else if (data.qrcode) {
+    const src = String(data.qrcode).startsWith("data:image")
+      ? String(data.qrcode)
+      : `data:image/png;base64,${data.qrcode}`;
+    setQrCodeSrc(src);
+    setStatusWhatsapp(
+      "Escaneie o QR Code com o WhatsApp da loja (Dispositivos conectados)."
+    );
+  } else {
+    setStatusWhatsapp(
+      data.mensagem ||
+        "Instância criada. Clique em Atualizar QR Code para exibir."
+    );
+  }
+} catch (err: any) {
+  console.error("[DEBUG WhatsApp] Falha capturada no catch:", err);
+  setStatusWhatsapp(
+    err?.message || "Erro ao conectar WhatsApp via Evolution API."
+  );
+} finally {
+  setCarregandoQr(false);
+}
   }
 
   async function handleEnviarLoteWhatsApp() {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveEvolutionInstanceName } from "@/lib/evolution";
 
 interface EnvioItem {
   clienteId?: string;
@@ -28,9 +29,10 @@ function aguardar(ms: number) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { empresaId, envios } = body as {
+    const { empresaId, envios, instanciaSalva } = body as {
       empresaId?: string;
       envios?: EnvioItem[];
+      instanciaSalva?: string | null;
     };
 
     if (!empresaId || !Array.isArray(envios) || envios.length === 0) {
@@ -40,8 +42,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const baseUrl = process.env.EVOLUTION_API_URL?.replace(/\/+$/, "");
-    const apiKey = process.env.EVOLUTION_API_KEY;
+    const baseUrl = process.env.EVOLUTION_API_URL?.trim().replace(/\/+$/, "");
+    const apiKey = process.env.EVOLUTION_API_KEY?.trim();
     const prefixo = process.env.EVOLUTION_INSTANCE_PREFIX || "agenda_viva_";
     const delayMs = Math.max(
       1500,
@@ -58,7 +60,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const instanceName = `${prefixo}${empresaId}`;
+    const instanceName = await resolveEvolutionInstanceName({
+      baseUrl,
+      apiKey,
+      prefixo,
+      empresaId,
+      instanciaSalva: instanciaSalva ?? null,
+    });
+
     const resultados: ResultadoEnvio[] = [];
 
     for (let i = 0; i < envios.length; i++) {
