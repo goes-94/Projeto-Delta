@@ -20,6 +20,8 @@ import {
   Scissors,
   CheckCircle2,
   Building2,
+  Star,
+  Clock,
 } from "lucide-react";
 
 interface EmpresaOpcao {
@@ -27,33 +29,138 @@ interface EmpresaOpcao {
   nome: string;
 }
 
+interface ServicoItem {
+  id: string;
+  nome: string;
+  preco?: number;
+  duracao?: string;
+}
+
+interface MembroItem {
+  id: string;
+  nome: string;
+  especialidade?: string;
+  cargo?: string;
+  fotoUrl?: string;
+  foto?: string;
+  avatarUrl?: string;
+  avaliacaoMedia?: number;
+  rating?: number;
+  nota?: number;
+  totalAvaliacoes?: number;
+  avaliacoesCount?: number;
+}
+
+function obterFotoMembro(membro: MembroItem): string {
+  return (membro.fotoUrl || membro.foto || membro.avatarUrl || "").trim();
+}
+
+function obterAvaliacaoMembro(membro: MembroItem): {
+  media: number | null;
+  total: number;
+} {
+  const bruto = membro.avaliacaoMedia ?? membro.rating ?? membro.nota;
+  const media =
+    typeof bruto === "number" && !Number.isNaN(bruto) && bruto > 0
+      ? Math.min(5, Math.max(0, bruto))
+      : null;
+  const total = Number(membro.totalAvaliacoes ?? membro.avaliacoesCount ?? 0) || 0;
+  return { media, total };
+}
+
+function iniciaisNome(nome: string): string {
+  const partes = nome.trim().split(/\s+/).filter(Boolean);
+  if (partes.length === 0) return "P";
+  if (partes.length === 1) return partes[0].slice(0, 2).toUpperCase();
+  return `${partes[0][0]}${partes[partes.length - 1][0]}`.toUpperCase();
+}
+
+function AvatarProfissional({
+  membro,
+  tamanho = "md",
+}: {
+  membro: MembroItem;
+  tamanho?: "sm" | "md";
+}) {
+  const [erroImg, setErroImg] = useState(false);
+  const url = obterFotoMembro(membro);
+  const classesTamanho =
+    tamanho === "sm" ? "w-10 h-10 text-xs" : "w-14 h-14 text-sm";
+
+  if (url && !erroImg) {
+    return (
+      <img
+        src={url}
+        alt={membro.nome}
+        onError={() => setErroImg(true)}
+        className={`${classesTamanho} rounded-full object-cover border border-gold-500/40 shrink-0 bg-navy-900`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${classesTamanho} rounded-full bg-navy-900 border border-gold-500/40 text-gold-400 font-bold flex items-center justify-center shrink-0`}
+      aria-label={membro.nome}
+    >
+      {iniciaisNome(membro.nome)}
+    </div>
+  );
+}
+
+function SeloAvaliacao({ membro }: { membro: MembroItem }) {
+  const { media, total } = obterAvaliacaoMembro(membro);
+
+  if (media === null) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 bg-navy-900/80 border border-navy-700 px-2 py-0.5 rounded-full">
+        <Star size={11} className="text-slate-500" />
+        Novo
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-semibold text-gold-400 bg-gold-500/10 border border-gold-500/30 px-2 py-0.5 rounded-full">
+      <Star size={12} className="fill-gold-400 text-gold-400" />
+      {media.toFixed(1)}
+      {total > 0 && (
+        <span className="text-slate-400 font-normal">({total})</span>
+      )}
+    </span>
+  );
+}
+
 function PortalConteudo() {
   const searchParams = useSearchParams();
   const empresaParam =
     searchParams.get("empresaId") || searchParams.get("empresa") || "";
 
-  const [etapa, setEtapa] = useState(1); // 1: Dados, 2: Serviço/Profissional, 3: Data/Hora, 4: Sucesso
+  const [etapa, setEtapa] = useState(1);
 
-  // Empresa vinculada ao agendamento
   const [empresas, setEmpresas] = useState<EmpresaOpcao[]>([]);
   const [empresaId, setEmpresaId] = useState<string>(empresaParam);
   const [nomeEmpresa, setNomeEmpresa] = useState<string>("TECH LION");
 
-  // Listas vindas do Firebase filtradas por empresaId
-  const [servicos, setServicos] = useState<any[]>([]);
-  const [membros, setMembros] = useState<any[]>([]);
+  const [servicos, setServicos] = useState<ServicoItem[]>([]);
+  const [membros, setMembros] = useState<MembroItem[]>([]);
   const [horariosOcupados, setHorariosOcupados] = useState<string[]>([]);
 
-  // Dados do formulário do cliente
   const [cliente, setCliente] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [email, setEmail] = useState("");
-  const [servicoSelecionado, setServicoSelecionado] = useState<any>(null);
-  const [membroSelecionado, setMembroSelecionado] = useState<any>(null);
+  const [servicoSelecionado, setServicoSelecionado] = useState<ServicoItem | null>(
+    null
+  );
+  const [membroSelecionado, setMembroSelecionado] = useState<MembroItem | null>(
+    null
+  );
   const [dataEscolhida, setDataEscolhida] = useState("");
   const [horarioEscolhido, setHorarioEscolhido] = useState("");
 
   const [loading, setLoading] = useState(false);
+  const [carregandoCatalogo, setCarregandoCatalogo] = useState(false);
+  const [feedbackErro, setFeedbackErro] = useState("");
 
   const HORARIOS_DISPONIVEIS = [
     "08:00",
@@ -69,18 +176,20 @@ function PortalConteudo() {
     "19:00",
   ];
 
-  // Sincroniza empresaId caso venha na query string da URL
   useEffect(() => {
     if (empresaParam) {
       setEmpresaId(empresaParam);
     }
   }, [empresaParam]);
 
-  // Carrega empresas disponíveis para o caso de o link não trazer ?empresaId=...
   useEffect(() => {
+    let ativo = true;
+
     async function carregarEmpresas() {
       try {
         const snap = await getDocs(collection(db, "empresas"));
+        if (!ativo) return;
+
         const lista: EmpresaOpcao[] = snap.docs.map((docItem) => ({
           id: docItem.id,
           nome: docItem.data().nome || docItem.id,
@@ -90,9 +199,8 @@ function PortalConteudo() {
         if (empresaParam) {
           const encontrada = lista.find((e) => e.id === empresaParam);
           if (encontrada) setNomeEmpresa(encontrada.nome);
-        } else if (lista.length > 0 && !empresaId) {
-          setEmpresaId(lista[0].id);
-          setNomeEmpresa(lista[0].nome);
+        } else if (lista.length > 0) {
+          setEmpresaId((atual) => atual || lista[0].id);
         }
       } catch (error) {
         console.error("Erro ao carregar empresas:", error);
@@ -100,9 +208,11 @@ function PortalConteudo() {
     }
 
     carregarEmpresas();
+    return () => {
+      ativo = false;
+    };
   }, [empresaParam]);
 
-  // Atualiza o nome exibido no cabeçalho quando empresaId muda
   useEffect(() => {
     if (!empresaId) {
       setNomeEmpresa("TECH LION");
@@ -112,8 +222,9 @@ function PortalConteudo() {
     setNomeEmpresa(encontrada?.nome || empresaId);
   }, [empresaId, empresas]);
 
-  // Carregar serviços e membros apenas da empresa selecionada
   useEffect(() => {
+    let ativo = true;
+
     async function carregarDadosDaEmpresa() {
       if (!empresaId) {
         setServicos([]);
@@ -121,43 +232,70 @@ function PortalConteudo() {
         return;
       }
 
+      setCarregandoCatalogo(true);
+      setServicoSelecionado(null);
+      setMembroSelecionado(null);
+      setHorarioEscolhido("");
+
       try {
-        setServicoSelecionado(null);
-        setMembroSelecionado(null);
+        const [servicosSnap, membrosSnap] = await Promise.all([
+          getDocs(
+            query(collection(db, "servicos"), where("empresaId", "==", empresaId))
+          ),
+          getDocs(
+            query(collection(db, "membros"), where("empresaId", "==", empresaId))
+          ),
+        ]);
 
-        const qServicos = query(
-          collection(db, "servicos"),
-          where("empresaId", "==", empresaId)
-        );
-        const servicosSnap = await getDocs(qServicos);
+        if (!ativo) return;
+
         setServicos(
-          servicosSnap.docs.map((docItem) => ({
-            id: docItem.id,
-            ...docItem.data(),
-          }))
+          servicosSnap.docs.map((docItem) => {
+            const d = docItem.data();
+            return {
+              id: docItem.id,
+              nome: d.nome || "Serviço",
+              preco: typeof d.preco === "number" ? d.preco : Number(d.preco || 0),
+              duracao: d.duracao || "30 min",
+            };
+          })
         );
 
-        const qMembros = query(
-          collection(db, "membros"),
-          where("empresaId", "==", empresaId)
-        );
-        const membrosSnap = await getDocs(qMembros);
         setMembros(
-          membrosSnap.docs.map((docItem) => ({
-            id: docItem.id,
-            ...docItem.data(),
-          }))
+          membrosSnap.docs.map((docItem) => {
+            const d = docItem.data();
+            return {
+              id: docItem.id,
+              nome: d.nome || "Profissional",
+              especialidade: d.especialidade,
+              cargo: d.cargo,
+              fotoUrl: d.fotoUrl,
+              foto: d.foto,
+              avatarUrl: d.avatarUrl,
+              avaliacaoMedia: d.avaliacaoMedia,
+              rating: d.rating,
+              nota: d.nota,
+              totalAvaliacoes: d.totalAvaliacoes,
+              avaliacoesCount: d.avaliacoesCount,
+            };
+          })
         );
       } catch (error) {
         console.error("Erro ao carregar dados da empresa:", error);
+      } finally {
+        if (ativo) setCarregandoCatalogo(false);
       }
     }
 
     carregarDadosDaEmpresa();
+    return () => {
+      ativo = false;
+    };
   }, [empresaId]);
 
-  // Buscar horários ocupados filtrando por empresaId e membroId
   useEffect(() => {
+    let ativo = true;
+
     async function verificarHorariosOcupados() {
       if (!empresaId || !membroSelecionado || !dataEscolhida) {
         setHorariosOcupados([]);
@@ -172,6 +310,8 @@ function PortalConteudo() {
         );
 
         const snapshot = await getDocs(q);
+        if (!ativo) return;
+
         const ocupados: string[] = [];
 
         snapshot.forEach((docItem) => {
@@ -198,13 +338,17 @@ function PortalConteudo() {
     }
 
     verificarHorariosOcupados();
+    return () => {
+      ativo = false;
+    };
   }, [empresaId, membroSelecionado, dataEscolhida]);
 
-  // Função para finalizar o agendamento e sincronizar com a coleção "clientes" da empresa
   async function confirmarAgendamento(e: React.FormEvent) {
     e.preventDefault();
+    setFeedbackErro("");
+
     if (!empresaId) {
-      alert("Selecione uma barbearia ou loja válida antes de agendar.");
+      setFeedbackErro("Selecione uma barbearia ou unidade válida antes de agendar.");
       return;
     }
     if (!horarioEscolhido || !dataEscolhida || !membroSelecionado || !servicoSelecionado) {
@@ -223,15 +367,16 @@ function PortalConteudo() {
       ).padStart(2, "0")}/${ano}`;
 
       if (horariosOcupados.includes(horarioEscolhido)) {
-        alert(
+        setFeedbackErro(
           "Este horário acabou de ser reservado! Por favor, escolha outro."
         );
-        setLoading(false);
         setHorarioEscolhido("");
+        setLoading(false);
         return;
       }
 
-      // 1. Salvar na coleção "agendamentos" com empresaId
+      const valorServico = Number(servicoSelecionado.preco || 0);
+
       await addDoc(collection(db, "agendamentos"), {
         empresaId,
         cliente,
@@ -243,12 +388,11 @@ function PortalConteudo() {
         membroId: membroSelecionado.id,
         data: dataTimestamp,
         horario: horarioEscolhido,
-        valor: Number(servicoSelecionado.preco || 0),
+        valor: valorServico,
         status: "pendente",
         criadoEm: serverTimestamp(),
       });
 
-      // 2. Sincronizar / Salvar na coleção "clientes" dentro da mesma empresaId
       const clientesRef = collection(db, "clientes");
       const qCliente = query(
         clientesRef,
@@ -260,7 +404,7 @@ function PortalConteudo() {
       const novoServicoHistorico = {
         servico: servicoSelecionado.nome,
         data: dataFormatadaStr,
-        valor: Number(servicoSelecionado.preco || 0),
+        valor: valorServico,
       };
 
       if (!clienteSnapshot.empty) {
@@ -285,33 +429,63 @@ function PortalConteudo() {
         });
       }
 
-      setLoading(false);
       setEtapa(4);
     } catch (error) {
       console.error("Erro ao salvar agendamento e cliente:", error);
-      alert("Erro ao concluir agendamento. Tente novamente.");
+      setFeedbackErro("Erro ao concluir agendamento. Tente novamente.");
+    } finally {
       setLoading(false);
     }
   }
 
   return (
     <div className="min-h-screen bg-[#0a0f1e] text-white flex flex-col items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-navy-900 border border-navy-800 rounded-2xl p-6 shadow-2xl">
-        {/* Cabeçalho */}
+      <div className="w-full max-w-xl bg-navy-900 border border-navy-800 rounded-2xl p-6 shadow-2xl">
+        {/* Cabeçalho + stepper */}
         <div className="text-center mb-6">
           <h1 className="text-2xl font-bold text-gold-500 uppercase">
             {nomeEmpresa}
           </h1>
           <p className="text-slate-400 text-sm">Agende seu horário online</p>
+
+          {etapa < 4 && (
+            <div className="flex items-center justify-center gap-2 mt-4 text-xs">
+              {[
+                { num: 1, label: "Dados" },
+                { num: 2, label: "Serviço & Barbeiro" },
+                { num: 3, label: "Data & Hora" },
+              ].map((passo) => (
+                <span
+                  key={passo.num}
+                  className={`px-2.5 py-1 rounded-full border ${
+                    etapa === passo.num
+                      ? "bg-gold-500 text-navy-900 border-gold-500 font-bold"
+                      : etapa > passo.num
+                      ? "bg-navy-800 text-emerald-400 border-emerald-500/40"
+                      : "bg-navy-950 text-slate-500 border-navy-800"
+                  }`}
+                >
+                  {passo.num}. {passo.label}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* ETAPA 1: Dados Pessoais + Seleção de Unidade/Empresa */}
+        {feedbackErro && (
+          <div className="mb-4 p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-200 text-xs">
+            {feedbackErro}
+          </div>
+        )}
+
+        {/* ETAPA 1 */}
         {etapa === 1 && (
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              setFeedbackErro("");
               if (!empresaId) {
-                alert("Selecione uma empresa para continuar.");
+                setFeedbackErro("Selecione uma empresa para continuar.");
                 return;
               }
               setEtapa(2);
@@ -391,67 +565,118 @@ function PortalConteudo() {
           </form>
         )}
 
-        {/* ETAPA 2: Escolha de Serviço e Profissional */}
+        {/* ETAPA 2: Cards de Serviço + Cards de Profissional com Foto e Estrelas */}
         {etapa === 2 && (
-          <div className="space-y-4">
+          <div className="space-y-5">
             <h2 className="text-lg font-semibold text-gold-400 flex items-center gap-2">
               <Scissors size={18} /> Escolha o Serviço & Profissional
             </h2>
 
-            <div>
-              <label className="text-xs text-slate-400">Serviço Desejado</label>
-              <select
-                onChange={(e) =>
-                  setServicoSelecionado(
-                    servicos.find((s) => s.id === e.target.value) || null
-                  )
-                }
-                className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white outline-none text-sm"
-                defaultValue=""
-              >
-                <option value="" disabled>
-                  Selecione um serviço...
-                </option>
-                {servicos.map((s) => (
-                  <option className="text-black" key={s.id} value={s.id}>
-                    {s.nome} - R$ {s.preco} ({s.duracao})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {carregandoCatalogo ? (
+              <p className="text-sm text-slate-400 text-center py-6">
+                Carregando serviços e profissionais da unidade...
+              </p>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  <label className="text-xs text-slate-400 block">
+                    Serviço Desejado
+                  </label>
+                  {servicos.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Nenhum serviço cadastrado para esta unidade.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {servicos.map((s) => {
+                        const selecionado = servicoSelecionado?.id === s.id;
+                        return (
+                          <button
+                            type="button"
+                            key={s.id}
+                            onClick={() => setServicoSelecionado(s)}
+                            className={`text-left p-3 rounded-xl border transition ${
+                              selecionado
+                                ? "bg-gold-500/15 border-gold-500 ring-1 ring-gold-500"
+                                : "bg-navy-800/70 border-navy-700 hover:border-slate-500"
+                            }`}
+                          >
+                            <p className="font-semibold text-sm text-white">
+                              {s.nome}
+                            </p>
+                            <div className="flex items-center justify-between mt-1.5 text-xs">
+                              <span className="text-gold-400 font-semibold">
+                                R$ {Number(s.preco || 0).toFixed(2).replace(".", ",")}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-slate-400">
+                                <Clock size={12} />
+                                {s.duracao || "30 min"}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
-            <div>
-              <label className="text-xs text-slate-400">
-                Profissional (Barbeiro)
-              </label>
-              <select
-                onChange={(e) =>
-                  setMembroSelecionado(
-                    membros.find((m) => m.id === e.target.value) || null
-                  )
-                }
-                className="w-full mt-1 p-3 rounded-lg bg-navy-800 border border-navy-700 text-white outline-none text-sm"
-                defaultValue=""
-              >
-                <option value="" disabled>
-                  Selecione um profissional...
-                </option>
-                {membros.map((m) => (
-                  <option className="text-black" key={m.id} value={m.id}>
-                    {m.nome}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="space-y-2">
+                  <label className="text-xs text-slate-400 block">
+                    Profissional (Barbeiro)
+                  </label>
+                  {membros.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      Nenhum profissional cadastrado para esta unidade.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {membros.map((m) => {
+                        const selecionado = membroSelecionado?.id === m.id;
+                        return (
+                          <button
+                            type="button"
+                            key={m.id}
+                            onClick={() => {
+                              setMembroSelecionado(m);
+                              setHorarioEscolhido("");
+                            }}
+                            className={`flex items-center gap-3 text-left p-3 rounded-xl border transition ${
+                              selecionado
+                                ? "bg-gold-500/15 border-gold-500 ring-1 ring-gold-500"
+                                : "bg-navy-800/70 border-navy-700 hover:border-slate-500"
+                            }`}
+                          >
+                            <AvatarProfissional membro={m} />
+                            <div className="min-w-0 flex-1">
+                              <p className="font-semibold text-sm text-white truncate">
+                                {m.nome}
+                              </p>
+                              <p className="text-[11px] text-slate-400 truncate">
+                                {m.especialidade || m.cargo || "Barbeiro"}
+                              </p>
+                              <div className="mt-1.5">
+                                <SeloAvaliacao membro={m} />
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
 
             <div className="flex gap-2 pt-2">
               <button
+                type="button"
                 onClick={() => setEtapa(1)}
                 className="w-1/3 py-3 bg-navy-800 hover:bg-navy-700 text-slate-300 rounded-lg font-medium text-sm"
               >
                 Voltar
               </button>
               <button
+                type="button"
                 disabled={!servicoSelecionado || !membroSelecionado}
                 onClick={() => setEtapa(3)}
                 className="w-2/3 py-3 bg-gold-500 hover:bg-gold-600 text-navy-900 font-bold rounded-lg transition disabled:opacity-50 text-sm"
@@ -462,12 +687,32 @@ function PortalConteudo() {
           </div>
         )}
 
-        {/* ETAPA 3: Data e Horário */}
+        {/* ETAPA 3: Resumo do profissional escolhido + Data e Horário */}
         {etapa === 3 && (
           <form onSubmit={confirmarAgendamento} className="space-y-4">
             <h2 className="text-lg font-semibold text-gold-400 flex items-center gap-2">
               <Calendar size={18} /> Data & Horário
             </h2>
+
+            {membroSelecionado && servicoSelecionado && (
+              <div className="flex items-center gap-3 p-3 rounded-xl bg-navy-800/80 border border-navy-700">
+                <AvatarProfissional membro={membroSelecionado} tamanho="sm" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-semibold text-white truncate">
+                      {membroSelecionado.nome}
+                    </span>
+                    <SeloAvaliacao membro={membroSelecionado} />
+                  </div>
+                  <p className="text-xs text-slate-400 truncate">
+                    {servicoSelecionado.nome} ·{" "}
+                    <span className="text-gold-400">
+                      R$ {Number(servicoSelecionado.preco || 0).toFixed(2).replace(".", ",")}
+                    </span>
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="text-xs text-slate-400">
@@ -557,9 +802,14 @@ function PortalConteudo() {
               <span className="text-gold-400 font-semibold">{cliente}</span>!
               Seu horário em{" "}
               <span className="text-white font-semibold">{nomeEmpresa}</span>{" "}
-              foi registrado com sucesso e seu cadastro foi atualizado.
+              com{" "}
+              <span className="text-white font-semibold">
+                {membroSelecionado?.nome}
+              </span>{" "}
+              foi registrado com sucesso.
             </p>
             <button
+              type="button"
               onClick={() => {
                 setEtapa(1);
                 setCliente("");
@@ -570,6 +820,7 @@ function PortalConteudo() {
                 setDataEscolhida("");
                 setHorarioEscolhido("");
                 setHorariosOcupados([]);
+                setFeedbackErro("");
               }}
               className="w-full py-3 bg-gold-500 hover:bg-gold-600 text-navy-900 font-bold rounded-lg transition"
             >

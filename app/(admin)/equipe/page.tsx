@@ -14,7 +14,15 @@ import {
 } from "firebase/firestore";
 import { db } from "../../../firebaseConfig";
 import { useAuth } from "../context/AuthContext";
-import { UserPlus, MoreVertical, Mail, Phone, Clock } from "lucide-react";
+import {
+  UserPlus,
+  MoreVertical,
+  Mail,
+  Phone,
+  Clock,
+  Camera,
+  Upload,
+} from "lucide-react";
 
 interface Membro {
   id: string;
@@ -27,6 +35,105 @@ interface Membro {
   horarios: string[];
   membroId: string;
   percentualComissao: number;
+  fotoUrl?: string;
+  foto?: string;
+  avatarUrl?: string;
+  avaliacaoMedia?: number;
+  totalAvaliacoes?: number;
+}
+
+function obterFoto(membro: Partial<Membro>): string {
+  return (membro.fotoUrl || membro.foto || membro.avatarUrl || "").trim();
+}
+
+function iniciais(nome: string): string {
+  return (
+    nome
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((n) => n[0])
+      .join("")
+      .toUpperCase() || "MB"
+  );
+}
+
+function AvatarMembro({
+  nome,
+  fotoUrl,
+  tamanho = "md",
+}: {
+  nome: string;
+  fotoUrl?: string;
+  tamanho?: "sm" | "md";
+}) {
+  const [erro, setErro] = useState(false);
+  const url = (fotoUrl || "").trim();
+  const dims = tamanho === "sm" ? "w-10 h-10 text-xs" : "w-12 h-12 text-sm";
+
+  useEffect(() => {
+    setErro(false);
+  }, [url]);
+
+  if (url && !erro) {
+    return (
+      <img
+        src={url}
+        alt={nome}
+        onError={() => setErro(true)}
+        className={`${dims} rounded-full object-cover border border-gold-500/40 bg-navy-800 shrink-0`}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`${dims} bg-navy-800 rounded-full flex items-center justify-center text-gold-500 font-bold border border-navy-700 shrink-0`}
+    >
+      {iniciais(nome)}
+    </div>
+  );
+}
+
+async function comprimirImagemParaDataUrl(
+  file: File,
+  maxSize = 400
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Falha ao ler imagem"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Imagem inválida"));
+      img.onload = () => {
+        const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas indisponível"));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+
+        if (dataUrl.length > 700_000) {
+          reject(
+            new Error("A imagem ficou grande demais. Use uma URL ou foto menor.")
+          );
+          return;
+        }
+        resolve(dataUrl);
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export default function EquipePage() {
@@ -45,6 +152,7 @@ export default function EquipePage() {
     horarios: [],
     membroId: "",
     percentualComissao: 0,
+    fotoUrl: "",
   });
 
   const [agora, setAgora] = useState(new Date());
@@ -52,26 +160,29 @@ export default function EquipePage() {
   useEffect(() => {
     const intervalo = setInterval(() => {
       setAgora(new Date());
-    }, 60000); // atualiza a cada minuto
+    }, 60000);
 
     return () => clearInterval(intervalo);
   }, []);
 
   const [menuAberto, setMenuAberto] = useState<string | null>(null);
-  const [membroSelecionado, setMembroSelecionado] = useState<Membro | null>(null);
+  const [membroSelecionado, setMembroSelecionado] = useState<Membro | null>(
+    null
+  );
   const [modalComissaoAberto, setModalComissaoAberto] = useState(false);
   const [modalDesempenhoAberto, setModalDesempenhoAberto] = useState(false);
 
-  // 🕒 Novos estados para o Modal de Agenda/Horários do Membro
+  const [modalFotoAberto, setModalFotoAberto] = useState(false);
+  const [fotoEditUrl, setFotoEditUrl] = useState("");
+  const [salvandoFoto, setSalvandoFoto] = useState(false);
+
   const [modalHorariosAberto, setModalHorariosAberto] = useState(false);
   const [horariosOcupadosMembro, setHorariosOcupadosMembro] = useState<any[]>([]);
   const [dataConsultaAgenda, setDataConsultaAgenda] = useState(
     new Date().toISOString().split("T")[0]
   );
 
-  // Novo estado temporário para gerenciar o valor da comissão no modal
   const [novaComissaoValor, setNovaComissaoValor] = useState<number>(0);
-
   const [atendimentosConcluidos, setAtendimentosConcluidos] = useState<any[]>([]);
   const [carregandoDesempenho, setCarregandoDesempenho] = useState(false);
 
@@ -91,18 +202,26 @@ export default function EquipePage() {
     const unsubscribe = onSnapshot(
       qMembros,
       (snapshot) => {
-        const lista: Membro[] = snapshot.docs.map((docItem) => ({
-          id: docItem.id,
-          empresaId: docItem.data().empresaId,
-          nome: docItem.data().nome || "",
-          cargo: docItem.data().cargo || "",
-          status: docItem.data().status || "Disponível",
-          email: docItem.data().email || "",
-          telefone: docItem.data().telefone || "",
-          horarios: docItem.data().horarios || [],
-          membroId: docItem.data().membroId || "",
-          percentualComissao: docItem.data().percentualComissao || 0,
-        }));
+        const lista: Membro[] = snapshot.docs.map((docItem) => {
+          const d = docItem.data();
+          return {
+            id: docItem.id,
+            empresaId: d.empresaId,
+            nome: d.nome || "",
+            cargo: d.cargo || "",
+            status: d.status || "Disponível",
+            email: d.email || "",
+            telefone: d.telefone || "",
+            horarios: d.horarios || [],
+            membroId: d.membroId || "",
+            percentualComissao: d.percentualComissao || 0,
+            fotoUrl: d.fotoUrl || "",
+            foto: d.foto || "",
+            avatarUrl: d.avatarUrl || "",
+            avaliacaoMedia: d.avaliacaoMedia,
+            totalAvaliacoes: d.totalAvaliacoes,
+          };
+        });
         setMembros(lista);
       },
       (error) => {
@@ -227,6 +346,28 @@ export default function EquipePage() {
     }
   };
 
+  const handleSalvarFoto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!membroSelecionado) return;
+
+    setSalvandoFoto(true);
+    try {
+      const urlLimpa = fotoEditUrl.trim();
+      await updateDoc(doc(db, "membros", membroSelecionado.id), {
+        fotoUrl: urlLimpa,
+      });
+
+      setModalFotoAberto(false);
+      setMembroSelecionado(null);
+      alert("Foto do profissional atualizada!");
+    } catch (error) {
+      console.error("Erro ao atualizar foto:", error);
+      alert("Erro ao salvar foto do profissional.");
+    } finally {
+      setSalvandoFoto(false);
+    }
+  };
+
   async function salvarMembro(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
@@ -238,6 +379,7 @@ export default function EquipePage() {
     try {
       await addDoc(collection(db, "membros"), {
         ...novoMembro,
+        fotoUrl: (novoMembro.fotoUrl || "").trim(),
         empresaId,
       });
       setModalAberto(false);
@@ -250,6 +392,7 @@ export default function EquipePage() {
         horarios: [],
         membroId: "",
         percentualComissao: 0,
+        fotoUrl: "",
       });
     } catch (error) {
       console.error("Erro ao salvar membro:", error);
@@ -267,7 +410,6 @@ export default function EquipePage() {
     }
   }
 
-  // 🕒 Função para carregar os agendamentos do dia selecionado para o modal de horários
   async function abrirAgendaHorarios(membro: Membro, dataStr: string) {
     setMembroSelecionado(membro);
     setDataConsultaAgenda(dataStr);
@@ -367,190 +509,293 @@ export default function EquipePage() {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {membros.map((membro) => (
-          <div
-            key={membro.id}
-            className="relative bg-navy-900 border border-navy-800 p-6 rounded-xl hover:border-gold-500/50 transition-all group"
-          >
-            <div className="flex justify-between items-start">
-              <div className="w-12 h-12 bg-navy-800 rounded-full flex items-center justify-center text-gold-500 font-bold border border-navy-700">
-                {membro.nome
-                  .split(" ")
-                  .map((n: string) => n[0])
-                  .join("")
-                  .toUpperCase()}
-              </div>
-              <button
-                className="text-slate-500 hover:text-white"
-                onClick={() =>
-                  setMenuAberto(menuAberto === membro.id ? null : membro.id)
-                }
-              >
-                <MoreVertical size={20} />
-              </button>
-
-              {menuAberto === membro.id && (
-                <div className="absolute right-4 top-14 bg-navy-800 border border-navy-700 rounded-lg shadow-lg z-50 w-[180px]">
+        {membros.map((membro) => {
+          const fotoAtual = obterFoto(membro);
+          return (
+            <div
+              key={membro.id}
+              className="relative bg-navy-900 border border-navy-800 p-6 rounded-xl hover:border-gold-500/50 transition-all group"
+            >
+              <div className="flex justify-between items-start">
+                <div className="flex items-center gap-3">
+                  <AvatarMembro fotoUrl={fotoAtual} nome={membro.nome} />
                   <button
+                    type="button"
                     onClick={() => {
                       setMembroSelecionado(membro);
-                      setNovaComissaoValor(membro.percentualComissao || 0);
-                      setModalComissaoAberto(true);
-                      setMenuAberto(null);
+                      setFotoEditUrl(fotoAtual);
+                      setModalFotoAberto(true);
                     }}
-                    className="w-full px-4 py-2 text-left text-sm text-white hover:bg-navy-700"
+                    className="text-xs text-slate-400 hover:text-gold-400 inline-flex items-center gap-1"
+                    title="Alterar foto"
                   >
-                    Editar Comissão
-                  </button>
-
-                  <button
-                    onClick={async () => {
-                      setMembroSelecionado(membro);
-                      setModalDesempenhoAberto(true);
-                      setMenuAberto(null);
-
-                      if (!empresaId) {
-                        setAtendimentosConcluidos([]);
-                        return;
-                      }
-
-                      setCarregandoDesempenho(true);
-                      try {
-                        const agoraData = new Date();
-                        const primeiroDia = new Date(
-                          agoraData.getFullYear(),
-                          agoraData.getMonth(),
-                          1
-                        );
-                        const ultimoDia = new Date(
-                          agoraData.getFullYear(),
-                          agoraData.getMonth() + 1,
-                          0,
-                          23,
-                          59,
-                          59
-                        );
-
-                        const q = query(
-                          collection(db, "agendamentos"),
-                          where("empresaId", "==", empresaId),
-                          where("membroId", "==", membro.id),
-                          where("status", "==", "concluido")
-                        );
-
-                        const querySnapshot = await getDocs(q);
-                        const listaConcluidos = querySnapshot.docs
-                          .map((d) => ({
-                            id: d.id,
-                            ...d.data(),
-                          }))
-                          .filter((item: any) => {
-                            if (!item.data) return true;
-                            const dataObj = item.data.toDate
-                              ? item.data.toDate()
-                              : new Date(item.data);
-                            if (isNaN(dataObj.getTime())) return true;
-                            return dataObj >= primeiroDia && dataObj <= ultimoDia;
-                          });
-
-                        setAtendimentosConcluidos(listaConcluidos);
-                      } catch (err) {
-                        console.error("Erro ao buscar desempenho do mês:", err);
-                        setAtendimentosConcluidos([]);
-                      } finally {
-                        setCarregandoDesempenho(false);
-                      }
-                    }}
-                    className="w-full px-4 py-2 text-left text-sm text-white hover:bg-navy-700"
-                  >
-                    Ver Desempenho
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      handleExcluirMembro(membro.id);
-                      setMenuAberto(null);
-                    }}
-                    className="w-full px-4 py-2 text-left text-sm text-red-400 hover:bg-navy-700"
-                  >
-                    Excluir Membro
+                    <Camera size={14} />
+                    {fotoAtual ? "Trocar foto" : "Adicionar foto"}
                   </button>
                 </div>
-              )}
-            </div>
 
-            <div className="mt-4">
-              <h3 className="text-lg font-semibold text-white">
-                {membro.nome}
-              </h3>
-              <p className="text-sm text-slate-400">{membro.cargo}</p>
-              <p className="text-xs text-gold-500 mt-1">
-                Comissão: {membro.percentualComissao}%
-              </p>
-            </div>
+                <button
+                  className="text-slate-500 hover:text-white"
+                  onClick={() =>
+                    setMenuAberto(menuAberto === membro.id ? null : membro.id)
+                  }
+                >
+                  <MoreVertical size={20} />
+                </button>
 
-            {obterAtendimentoAtual(membro) && (
-              <div className="mt-3 text-sm bg-navy-800/40 p-2 rounded border border-navy-700">
-                <p className="text-gold-500 font-semibold text-xs">
-                  Cliente Atual
-                </p>
-                <p className="text-white font-medium">
-                  {obterAtendimentoAtual(membro)?.cliente}
-                </p>
-                <p className="text-slate-400 text-xs">
-                  {obterAtendimentoAtual(membro)?.servico} •{" "}
-                  {obterAtendimentoAtual(membro)?.horario}
+                {menuAberto === membro.id && (
+                  <div className="absolute right-4 top-14 bg-navy-800 border border-navy-700 rounded-lg shadow-lg z-50 w-[190px]">
+                    <button
+                      onClick={() => {
+                        setMembroSelecionado(membro);
+                        setFotoEditUrl(fotoAtual);
+                        setModalFotoAberto(true);
+                        setMenuAberto(null);
+                      }}
+                      className="w-full px-4 py-2 text-left text-sm text-white hover:bg-navy-700"
+                    >
+                      Editar Foto
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setMembroSelecionado(membro);
+                        setNovaComissaoValor(membro.percentualComissao || 0);
+                        setModalComissaoAberto(true);
+                        setMenuAberto(null);
+                      }}
+                      className="w-full px-4 py-2 text-left text-sm text-white hover:bg-navy-700"
+                    >
+                      Editar Comissão
+                    </button>
+
+                    <button
+                      onClick={async () => {
+                        setMembroSelecionado(membro);
+                        setModalDesempenhoAberto(true);
+                        setMenuAberto(null);
+
+                        if (!empresaId) {
+                          setAtendimentosConcluidos([]);
+                          return;
+                        }
+
+                        setCarregandoDesempenho(true);
+                        try {
+                          const agoraData = new Date();
+                          const primeiroDia = new Date(
+                            agoraData.getFullYear(),
+                            agoraData.getMonth(),
+                            1
+                          );
+                          const ultimoDia = new Date(
+                            agoraData.getFullYear(),
+                            agoraData.getMonth() + 1,
+                            0,
+                            23,
+                            59,
+                            59
+                          );
+
+                          const q = query(
+                            collection(db, "agendamentos"),
+                            where("empresaId", "==", empresaId),
+                            where("membroId", "==", membro.id),
+                            where("status", "==", "concluido")
+                          );
+
+                          const querySnapshot = await getDocs(q);
+                          const listaConcluidos = querySnapshot.docs
+                            .map((d) => ({
+                              id: d.id,
+                              ...d.data(),
+                            }))
+                            .filter((item: any) => {
+                              if (!item.data) return true;
+                              const dataObj = item.data.toDate
+                                ? item.data.toDate()
+                                : new Date(item.data);
+                              if (isNaN(dataObj.getTime())) return true;
+                              return dataObj >= primeiroDia && dataObj <= ultimoDia;
+                            });
+
+                          setAtendimentosConcluidos(listaConcluidos);
+                        } catch (err) {
+                          console.error("Erro ao buscar desempenho do mês:", err);
+                          setAtendimentosConcluidos([]);
+                        } finally {
+                          setCarregandoDesempenho(false);
+                        }
+                      }}
+                      className="w-full px-4 py-2 text-left text-sm text-white hover:bg-navy-700"
+                    >
+                      Ver Desempenho
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        handleExcluirMembro(membro.id);
+                        setMenuAberto(null);
+                      }}
+                      className="w-full px-4 py-2 text-left text-sm text-red-400 hover:bg-navy-700"
+                    >
+                      Excluir Membro
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4">
+                <h3 className="text-lg font-semibold text-white">
+                  {membro.nome}
+                </h3>
+                <p className="text-sm text-slate-400">{membro.cargo}</p>
+                <p className="text-xs text-gold-500 mt-1">
+                  Comissão: {membro.percentualComissao}%
                 </p>
               </div>
-            )}
 
-            <div className="mt-4 flex gap-2">
-              <span
-                className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${
-                  obterStatusMembro(membro) === "Disponível"
-                    ? "bg-green-900/30 text-green-400"
-                    : obterStatusMembro(membro) === "Em atendimento"
-                    ? "bg-orange-900/30 text-orange-400"
-                    : "bg-red-900/30 text-red-400"
-                }`}
-              >
-                {obterStatusMembro(membro)}
-              </span>
-            </div>
+              {obterAtendimentoAtual(membro) && (
+                <div className="mt-3 text-sm bg-navy-800/40 p-2 rounded border border-navy-700">
+                  <p className="text-gold-500 font-semibold text-xs">
+                    Cliente Atual
+                  </p>
+                  <p className="text-white font-medium">
+                    {obterAtendimentoAtual(membro)?.cliente}
+                  </p>
+                  <p className="text-slate-400 text-xs">
+                    {obterAtendimentoAtual(membro)?.servico} •{" "}
+                    {obterAtendimentoAtual(membro)?.horario}
+                  </p>
+                </div>
+              )}
 
-            <div className="mt-6 pt-6 border-t border-navy-800 flex justify-between text-slate-500">
-              <span title="Enviar E-mail" className="inline-flex">
-                <Mail
-                  size={18}
-                  className="hover:text-gold-500 cursor-pointer transition"
-                  onClick={() => abrirEmail(membro.email)}
-                />
-              </span>
-              <span title="Abrir WhatsApp" className="inline-flex">
-                <Phone
-                  size={18}
-                  className="hover:text-gold-500 cursor-pointer transition"
-                  onClick={() => abrirWhatsApp(membro.telefone)}
-                />
-              </span>
-              <span title="Ver Escala e Agenda" className="inline-flex">
-                <Clock
-                  size={18}
-                  className="hover:text-gold-500 cursor-pointer transition"
-                  onClick={() =>
-                    abrirAgendaHorarios(
-                      membro,
-                      new Date().toISOString().split("T")[0]
-                    )
-                  }
-                />
-              </span>
+              <div className="mt-4 flex gap-2">
+                <span
+                  className={`px-2 py-1 rounded text-[10px] font-bold uppercase ${
+                    obterStatusMembro(membro) === "Disponível"
+                      ? "bg-green-900/30 text-green-400"
+                      : obterStatusMembro(membro) === "Em atendimento"
+                      ? "bg-orange-900/30 text-orange-400"
+                      : "bg-red-900/30 text-red-400"
+                  }`}
+                >
+                  {obterStatusMembro(membro)}
+                </span>
+              </div>
+
+              <div className="mt-6 pt-6 border-t border-navy-800 flex justify-between text-slate-500">
+                <span title="Enviar E-mail" className="inline-flex">
+                  <Mail
+                    size={18}
+                    className="hover:text-gold-500 cursor-pointer transition"
+                    onClick={() => abrirEmail(membro.email)}
+                  />
+                </span>
+                <span title="Abrir WhatsApp" className="inline-flex">
+                  <Phone
+                    size={18}
+                    className="hover:text-gold-500 cursor-pointer transition"
+                    onClick={() => abrirWhatsApp(membro.telefone)}
+                  />
+                </span>
+                <span title="Ver Escala e Agenda" className="inline-flex">
+                  <Clock
+                    size={18}
+                    className="hover:text-gold-500 cursor-pointer transition"
+                    onClick={() =>
+                      abrirAgendaHorarios(
+                        membro,
+                        new Date().toISOString().split("T")[0]
+                      )
+                    }
+                  />
+                </span>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      {/* 🕒 MODAL DE AGENDA E HORÁRIOS DO PROFISSIONAL */}
+      {/* Modal Editar Foto */}
+      {modalFotoAberto && membroSelecionado && (
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+          <div className="bg-navy-900 border border-navy-800 p-6 rounded-xl w-full max-w-md relative shadow-2xl">
+            <button
+              onClick={() => setModalFotoAberto(false)}
+              className="absolute top-3 right-3 p-1 text-slate-400 hover:text-white font-bold"
+            >
+              ✕
+            </button>
+
+            <h2 className="text-xl font-bold text-white mb-1">
+              Foto do Profissional
+            </h2>
+            <p className="text-sm text-slate-400 mb-4">
+              {membroSelecionado.nome}
+            </p>
+
+            <div className="flex items-center gap-4 mb-4">
+              <AvatarMembro fotoUrl={fotoEditUrl} nome={membroSelecionado.nome} />
+              <label className="cursor-pointer inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-navy-800 border border-navy-700 text-xs text-slate-200 hover:border-gold-500">
+                <Upload size={14} />
+                Enviar arquivo
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const comprimida = await comprimirImagemParaDataUrl(file);
+                      setFotoEditUrl(comprimida);
+                    } catch (err: any) {
+                      alert(err?.message || "Erro ao processar imagem.");
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <form onSubmit={handleSalvarFoto} className="space-y-4">
+              <div>
+                <label className="text-xs text-slate-400 block mb-1">
+                  URL da foto (opcional se enviou arquivo)
+                </label>
+                <input
+                  type="text"
+                  placeholder="https://..."
+                  value={fotoEditUrl.startsWith("data:") ? "" : fotoEditUrl}
+                  onChange={(e) => setFotoEditUrl(e.target.value)}
+                  className="w-full p-2.5 rounded-lg bg-navy-800 border border-navy-700 text-white text-sm"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                {fotoEditUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setFotoEditUrl("")}
+                    className="px-3 py-2 rounded-lg bg-navy-800 text-red-300 text-sm hover:bg-navy-700"
+                  >
+                    Remover
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={salvandoFoto}
+                  className="flex-1 bg-gold-500 py-2 rounded-lg font-semibold text-navy-900 hover:bg-gold-600 disabled:opacity-50 transition"
+                >
+                  {salvandoFoto ? "Salvando..." : "Salvar Foto"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Agenda e Horários */}
       {modalHorariosAberto && membroSelecionado && (
         <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
           <div className="bg-navy-900 border border-navy-800 p-6 rounded-xl w-full max-w-md relative shadow-2xl">
@@ -569,7 +814,6 @@ export default function EquipePage() {
               {membroSelecionado.nome} — {membroSelecionado.cargo}
             </p>
 
-            {/* Seletor de Data para consultar a agenda */}
             <div className="mb-4">
               <label className="text-xs text-slate-400 block mb-1">
                 Selecione o Dia para Consultar
@@ -584,7 +828,6 @@ export default function EquipePage() {
               />
             </div>
 
-            {/* Grade de Horários com Status Livre / Ocupado */}
             <div className="space-y-2 mb-4">
               <label className="text-xs text-slate-400 block">
                 Horários do Expediente
@@ -629,7 +872,7 @@ export default function EquipePage() {
 
       {/* Modal Adicionar Membro */}
       {modalAberto && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
           <div className="bg-navy-900 p-6 rounded-lg w-full max-w-md relative">
             <button
               onClick={() => setModalAberto(false)}
@@ -641,6 +884,44 @@ export default function EquipePage() {
               Adicionar Membro
             </h2>
             <form onSubmit={salvarMembro} className="space-y-4">
+              <div className="flex items-center gap-3">
+                <AvatarMembro
+                  fotoUrl={novoMembro.fotoUrl}
+                  nome={novoMembro.nome || "Membro"}
+                />
+                <label className="cursor-pointer inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-navy-800 border border-navy-700 text-xs text-slate-200 hover:border-gold-500">
+                  <Upload size={14} />
+                  Foto (arquivo)
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      try {
+                        const comprimida = await comprimirImagemParaDataUrl(file);
+                        setNovoMembro((prev) => ({ ...prev, fotoUrl: comprimida }));
+                      } catch (err: any) {
+                        alert(err?.message || "Erro ao processar imagem.");
+                      }
+                    }}
+                  />
+                </label>
+              </div>
+              <input
+                type="text"
+                placeholder="URL da foto (opcional)"
+                value={
+                  novoMembro.fotoUrl?.startsWith("data:")
+                    ? ""
+                    : novoMembro.fotoUrl || ""
+                }
+                onChange={(e) =>
+                  setNovoMembro({ ...novoMembro, fotoUrl: e.target.value })
+                }
+                className="w-full p-2 rounded bg-navy-800 border border-navy-700 text-white text-sm"
+              />
               <input
                 type="text"
                 placeholder="Nome"
@@ -718,7 +999,7 @@ export default function EquipePage() {
 
       {/* Modal Editar Comissão */}
       {modalComissaoAberto && membroSelecionado && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
           <div className="bg-navy-900 p-6 rounded-lg w-full max-w-md relative">
             <button
               onClick={() => setModalComissaoAberto(false)}
@@ -862,6 +1143,7 @@ export default function EquipePage() {
                       </span>
 
                       <button
+                        type="button"
                         onClick={() =>
                           handleExcluirAtendimentoHistorico(atendimento.id)
                         }
@@ -875,13 +1157,6 @@ export default function EquipePage() {
                 ))
               )}
             </div>
-
-            <button
-              onClick={() => setModalDesempenhoAberto(false)}
-              className="mt-4 bg-navy-700 hover:bg-navy-600 text-white w-full py-2 rounded font-semibold transition"
-            >
-              Fechar
-            </button>
           </div>
         </div>
       )}
